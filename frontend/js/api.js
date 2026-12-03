@@ -191,6 +191,51 @@ export function runMatch(resumeId, jdId) {
   });
 }
 
+export function deepFitCritique({ resumeId, jdId }) {
+  return apiFetch('/match/deep-critique', {
+    method: 'POST',
+    timeoutMs: 45_000,
+    body: JSON.stringify({ resume_id: resumeId, jd_id: jdId }),
+  });
+}
+
+// ── Live Jobs & Internships ──
+
+export function listLiveJobs({
+  q = '',
+  location = 'all',
+  type = 'all',
+  company = '',
+  sort = 'match',
+  limit = 60,
+  resumeId = '',
+  refresh = false,
+} = {}) {
+  const params = new URLSearchParams();
+  if (q) params.set('q', q);
+  if (location) params.set('location', location);
+  if (type) params.set('type', type);
+  if (company) params.set('company', company);
+  if (sort) params.set('sort', sort);
+  if (limit) params.set('limit', String(limit));
+  if (resumeId) params.set('resume_id', resumeId);
+  if (refresh) params.set('refresh', '1');
+  return apiFetch(`/jobs?${params.toString()}`, { timeoutMs: 30_000 });
+}
+
+export function lookupCompanyBoard({ provider = 'greenhouse', slug }) {
+  const params = new URLSearchParams({ provider, slug });
+  return apiFetch(`/jobs/company?${params.toString()}`, { timeoutMs: 25_000 });
+}
+
+export function prepareJobMatch(jobPayload) {
+  return apiFetch('/jobs/prepare-match', {
+    method: 'POST',
+    timeoutMs: 30_000,
+    body: JSON.stringify(jobPayload),
+  });
+}
+
 export function generateCoverLetter({ resumeId = null, jdId = null, resumeText = '', jdText = '', company = '', role = '', tone = 'confident' } = {}) {
   return apiFetch('/cover-letter', {
     method: 'POST',

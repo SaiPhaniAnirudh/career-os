@@ -10,6 +10,7 @@ import {
 import { showToast } from '../components/toast.js';
 import { showModal } from '../components/modal.js';
 import { escapeHtml, escapeAttr, formatShortDate, downloadTextFile, formatSafeMarkdown } from '../utils/sanitize.js';
+import { getPreferences } from '../utils/preferences.js';
 
 export function renderInterview(container) {
   let sessionId = null;
@@ -184,14 +185,15 @@ export function renderInterview(container) {
   function speakQuestion(text) {
     if (!isSpeechEnabled || !('speechSynthesis' in window)) return;
     try {
+      const prefs = getPreferences();
       window.speechSynthesis.cancel();
       const utterance = new SpeechSynthesisUtterance(text);
-      utterance.rate = 1.0;
+      utterance.rate = Math.max(0.75, Math.min(1.5, Number(prefs.ttsRate) || 1.0));
       utterance.pitch = 1.0;
       const voices = window.speechSynthesis.getVoices();
-      const preferredVoice = voices.find(
-        v => v.lang.startsWith('en') && (v.name.includes('Google') || v.name.includes('Natural') || v.name.includes('Samantha'))
-      );
+      const preferredVoice =
+        (prefs.ttsVoice && voices.find(v => v.name === prefs.ttsVoice)) ||
+        voices.find(v => v.lang.startsWith('en') && (v.name.includes('Google') || v.name.includes('Natural') || v.name.includes('Samantha')));
       if (preferredVoice) utterance.voice = preferredVoice;
       window.speechSynthesis.speak(utterance);
     } catch (e) {
@@ -318,7 +320,7 @@ export function renderInterview(container) {
     renderMessages();
 
     if (session.feedback?.summary) {
-      renderFeedbackCard(session.feedback.summary);
+      renderFeedbackCard(session.feedback);
     } else {
       feedbackContainer.innerHTML = '';
     }
@@ -368,15 +370,53 @@ export function renderInterview(container) {
     }
   }
 
-  function renderFeedbackCard(feedbackText) {
+  function renderFeedbackCard(feedbackObj) {
+    const feedback = typeof feedbackObj === 'string' ? { summary: feedbackObj } : (feedbackObj || {});
+    const feedbackText = feedback.summary || 'No feedback available.';
+    const overall = feedback.overall_score;
+    const dims = feedback.dimensions || null;
+
+    const dimLabels = [
+      ['technical_depth', 'Technical Depth'],
+      ['problem_solving', 'Problem Solving'],
+      ['communication', 'Communication'],
+      ['star_structure', 'STAR Structure'],
+    ];
+
     feedbackContainer.innerHTML = `
       <div class="glass-card-static interview-feedback slide-up">
         <div style="display:flex;justify-content:space-between;align-items:center;margin-bottom:var(--space-3);flex-wrap:wrap;gap:var(--space-2)">
-          <h3 style="margin:0">📝 AI Interview Feedback</h3>
+          <div style="display:flex;align-items:center;gap:var(--space-3);flex-wrap:wrap">
+            <h3 style="margin:0">📝 AI Interview Feedback</h3>
+            ${typeof overall === 'number' ? `
+              <span class="badge ${overall >= 75 ? 'badge-offer' : overall >= 55 ? 'badge-interview' : 'badge-rejected'}" style="font-size:var(--text-xs);font-weight:700">
+                Overall: ${overall}/100
+              </span>
+            ` : ''}
+          </div>
           <button type="button" class="btn btn-secondary btn-sm" id="export-transcript-btn">
             📥 Export Transcript (.md)
           </button>
         </div>
+        ${dims ? `
+          <div class="grid-2" style="margin-bottom:var(--space-4);background:var(--bg-input);padding:var(--space-3);border-radius:var(--radius-md);border:1px solid var(--border-subtle)">
+            ${dimLabels.map(([key, label]) => {
+              const val = Number(dims[key]) || 0;
+              const pct = Math.min(100, Math.round((val / 5) * 100));
+              return `
+                <div>
+                  <div style="display:flex;justify-content:space-between;font-size:11px;margin-bottom:4px">
+                    <span style="color:var(--text-secondary)">${label}</span>
+                    <strong style="color:var(--text-primary)">${val}/5</strong>
+                  </div>
+                  <div style="height:5px;background:rgba(255,255,255,0.08);border-radius:var(--radius-full);overflow:hidden">
+                    <div style="height:100%;width:${pct}%;background:linear-gradient(90deg, var(--accent-start), var(--accent-end))"></div>
+                  </div>
+                </div>
+              `;
+            }).join('')}
+          </div>
+        ` : ''}
         <div class="interview-feedback-content">${formatSafeMarkdown(feedbackText)}</div>
       </div>
     `;
@@ -393,8 +433,7 @@ export function renderInterview(container) {
 
     try {
       const result = await getInterviewFeedback(sessionId);
-      const feedbackText = result.feedback?.summary || 'No feedback available.';
-      renderFeedbackCard(feedbackText);
+      renderFeedbackCard(result.feedback || { summary: 'No feedback available.' });
       feedbackContainer.scrollIntoView({ behavior: 'smooth' });
       showToast('Feedback generated!', 'success');
     } catch (err) {
@@ -464,19 +503,23 @@ export function renderInterview(container) {
         month: 'short', day: 'numeric', hour: '2-digit', minute: '2-digit',
       });
       const firstQ = (s.transcript || []).find(t => t.role === 'interviewer')?.content || 'Mock Interview';
+      const titleLabel = s.title || firstQ;
       const questionCount = (s.transcript || []).filter(t => t.role === 'interviewer').length;
       const hasFeedback = !!s.feedback?.summary;
+      const scorePill = typeof s.feedback?.overall_score === 'number'
+        ? ` · 🏆 ${s.feedback.overall_score}/100`
+        : '';
 
       return `
         <div class="session-history-card" data-session-id="${escapeAttr(s.id)}" style="padding:var(--space-3);background:rgba(255,255,255,0.03);border:1px solid var(--border-subtle);border-radius:var(--radius-md);margin-bottom:var(--space-3)">
           <div style="display:flex;justify-content:space-between;align-items:center;margin-bottom:var(--space-1);gap:var(--space-2)">
             <span style="font-weight:var(--weight-semibold);font-size:var(--text-sm);overflow:hidden;text-overflow:ellipsis;white-space:nowrap">
-              ${escapeHtml(firstQ.slice(0, 65))}${firstQ.length > 65 ? '...' : ''}
+              ${escapeHtml(titleLabel.slice(0, 65))}${titleLabel.length > 65 ? '...' : ''}
             </span>
             <span style="font-size:var(--text-xs);color:var(--text-tertiary);flex-shrink:0">${escapeHtml(date)}</span>
           </div>
           <div style="font-size:var(--text-xs);color:var(--text-secondary);margin-bottom:var(--space-2)">
-            Questions: ${questionCount} · ${hasFeedback ? '✅ Feedback Ready' : 'In Progress'}
+            ${s.difficulty ? `${escapeHtml(s.difficulty.toUpperCase())} · ` : ''}Questions: ${questionCount} · ${hasFeedback ? `✅ Feedback Ready${scorePill}` : 'In Progress'}
           </div>
           ${hasFeedback ? `
             <div style="font-size:var(--text-xs);background:rgba(0,0,0,0.3);padding:var(--space-2);border-radius:var(--radius-sm);color:var(--text-secondary);line-height:var(--leading-normal);margin-bottom:var(--space-2)">

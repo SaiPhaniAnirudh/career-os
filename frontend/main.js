@@ -18,6 +18,8 @@ import { renderMatcher } from './js/pages/matcher.js';
 import { renderSkillGaps } from './js/pages/skill_gaps.js';
 import { renderInterview } from './js/pages/interview.js';
 import { renderPeers } from './js/pages/peers.js';
+import { renderJobs } from './js/pages/jobs.js';
+import { renderSettings } from './js/pages/settings.js';
 
 // ── Auth-aware route guards ──
 const PUBLIC_ROUTES = new Set(['/login']);
@@ -95,6 +97,20 @@ route('/peers', async (container) => {
   showAppShell();
   renderSidebar();
   await renderPeers(container);
+});
+
+route('/jobs', async (container) => {
+  if (!store.get('user')) { navigate('/login'); return; }
+  showAppShell();
+  renderSidebar();
+  await renderJobs(container);
+});
+
+route('/settings', (container) => {
+  if (!store.get('user')) { navigate('/login'); return; }
+  showAppShell();
+  renderSidebar();
+  renderSettings(container);
 });
 
 // ── Prewarm Backend & Database (non-blocking with timeout) ──

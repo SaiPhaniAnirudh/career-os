@@ -254,5 +254,10 @@ create policy "Receivers can update request status"
 -- ------------------------------------------------------------------------------
 alter table public.applications add column if not exists follow_up_date date;
 alter table public.applications add column if not exists timeline jsonb default '[]'::jsonb not null;
+alter table public.applications add column if not exists jd_id uuid references public.job_descriptions(id) on delete set null;
+alter table public.applications add column if not exists match_score numeric(5,2);
 alter table public.peer_profiles add column if not exists display_name text default '' not null;
+alter table public.interview_sessions add column if not exists title text;
+alter table public.interview_sessions add column if not exists difficulty text default 'mid';
+alter table public.interview_sessions add column if not exists interview_type text default 'mixed';
 

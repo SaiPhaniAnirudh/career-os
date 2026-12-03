@@ -15,6 +15,8 @@ from services.supabase_client import get_supabase
 from services.errors import ApiError
 from services.auth import require_auth
 from services.llm_client import generate
+from services.rate_limit import rate_limit
+from services.skill_matcher import extract_skills, score_skill_overlap
 
 matching_bp = Blueprint("matching", __name__, url_prefix="/api")
 
@@ -22,42 +24,9 @@ _MAX_SCRAPE_BYTES = 2 * 1024 * 1024  # 2 MB cap prevents memory exhaustion
 _MAX_SCRAPE_REDIRECTS = 3
 _MAX_TEXT_CHARS = 100_000
 
-# High-signal 2-character technical keywords that must not be stripped by length filter
-_SHORT_TECH_TOKENS = {
-    "ai", "bi", "c#", "cd", "ci", "db", "dl", "go", "js", "ml", "os", "qa",
-    "r", "s3", "ts", "ui", "ux",
-}
 
-# Comprehensive stopword list filters out common grammatical words and generic
-# job-posting boilerplate so genuine technical competencies and domain skills are prioritized.
-_STOPWORDS = {
-    # Common English stopwords
-    "the", "and", "a", "an", "to", "of", "in", "on", "for", "with", "is", "are",
-    "was", "were", "be", "been", "being", "have", "has", "had", "do", "does", "did",
-    "as", "at", "by", "or", "this", "that", "these", "those", "from", "up", "out",
-    "into", "over", "after", "before", "between", "under", "again", "further", "then",
-    "once", "here", "there", "when", "where", "why", "how", "all", "any", "both",
-    "each", "few", "more", "most", "other", "some", "such", "no", "nor", "not",
-    "only", "own", "same", "so", "than", "too", "very", "can", "will", "just", "should",
-    "now", "you", "your", "we", "our", "us", "they", "their", "them", "who", "whom",
-    "may", "might", "could", "would", "shall", "via", "per", "etc", "within", "using", "used",
-    # Common job description boilerplate
-    "about", "across", "also", "ability", "able", "apply", "applicant", "applicants",
-    "benefit", "benefits", "best", "build", "building", "built", "candidate", "candidates",
-    "career", "company", "create", "creating", "culture", "degree", "description",
-    "develop", "developing", "drive", "driving", "duty", "duties", "employee", "employees",
-    "employer", "ensure", "environment", "equal", "experience", "experienced", "fast",
-    "full", "good", "great", "help", "helping", "high", "include", "includes", "including",
-    "job", "jobs", "join", "joining", "key", "knowledge", "lead", "leading", "level",
-    "looking", "make", "made", "manage", "managing", "must", "need", "needed", "needs",
-    "new", "offer", "offers", "offering", "paced", "part", "people", "plus", "position",
-    "positions", "preferred", "provide", "provides", "providing", "qualification",
-    "qualifications", "qualified", "related", "requirement", "requirements", "require",
-    "required", "responsibility", "responsibilities", "responsible", "role", "roles",
-    "salary", "seek", "seeking", "skill", "skills", "strong", "successful", "support",
-    "take", "team", "teams", "understand", "understanding", "well", "work", "working",
-    "works", "workplace", "year", "years",
-}
+def _tokenize(text):
+    return extract_skills(text)
 
 
 def _extract_text_from_pdf(file_storage):
@@ -78,20 +47,6 @@ def _extract_text_from_pdf(file_storage):
         ) from exc
 
 
-def _tokenize(text):
-    # Handle slash-separated pairs like CI/CD cleanly before matching tokens
-    normalized = re.sub(r"\bci\s*/\s*cd\b", "ci cd", text.lower())
-    words = re.findall(r"(?:\.net|[a-zA-Z][a-zA-Z0-9+.#]*)", normalized)
-    tokens = set()
-    for w in words:
-        cleaned = w.rstrip(".,;:!?")
-        if not cleaned or cleaned in _STOPWORDS:
-            continue
-        if cleaned in _SHORT_TECH_TOKENS or len(cleaned) > 2:
-            tokens.add(cleaned)
-    return tokens
-
-
 def _validate_public_url(raw_url):
     """Validates HTTP(S) URL and blocks SSRF targets (localhost, link-local, private IPs)."""
     parsed = urlparse(raw_url)
@@ -103,7 +58,6 @@ def _validate_public_url(raw_url):
     if hostname in {"localhost", "0.0.0.0"} or hostname.endswith((".local", ".internal", ".localhost")):
         raise ApiError("Scraping internal or localhost URLs is not permitted.")
 
-    # Direct IP literal check
     try:
         ip_obj = ipaddress.ip_address(hostname)
         if (
@@ -119,9 +73,12 @@ def _validate_public_url(raw_url):
     except ValueError:
         pass
 
-    # DNS resolution check (all A / AAAA records)
     try:
-        addr_info = socket.getaddrinfo(hostname, parsed.port or (443 if parsed.scheme == "https" else 80), type=socket.SOCK_STREAM)
+        addr_info = socket.getaddrinfo(
+            hostname,
+            parsed.port or (443 if parsed.scheme == "https" else 80),
+            type=socket.SOCK_STREAM,
+        )
     except socket.gaierror as exc:
         raise ApiError(f"Could not resolve hostname '{hostname}'.") from exc
 
@@ -218,7 +175,6 @@ def _extract_json_payload(raw_text):
     try:
         return json.loads(cleaned)
     except Exception:
-        # Try finding first JSON array or object in prose
         for open_ch, close_ch in (("[", "]"), ("{", "}")):
             start = cleaned.find(open_ch)
             end = cleaned.rfind(close_ch)
@@ -368,18 +324,12 @@ def run_match():
     if not jd_res.data:
         raise ApiError("Job description not found.", status_code=404)
 
-    resume_skills = set(resume_res.data[0].get("parsed_skills") or [])
-    jd_skills = set(jd_res.data[0].get("parsed_requirements") or [])
+    resume_row = resume_res.data[0]
+    jd_row = jd_res.data[0]
+    resume_skills = set(resume_row.get("parsed_skills") or []) | extract_skills(resume_row.get("raw_text") or "")
+    jd_skills = set(jd_row.get("parsed_requirements") or []) | extract_skills(jd_row.get("raw_text") or "")
 
-    if not jd_skills:
-        match_score = 0.0
-        matched = []
-        missing = []
-    else:
-        overlap = resume_skills & jd_skills
-        match_score = round(100 * len(overlap) / len(jd_skills), 1)
-        matched = sorted(overlap)
-        missing = sorted(jd_skills - resume_skills)
+    match_score, matched, missing = score_skill_overlap(resume_skills, jd_skills)
 
     suggestions = [
         f"Consider highlighting '{kw}' if it genuinely applies to your experience."
@@ -405,8 +355,68 @@ def run_match():
     return jsonify(payload), 201
 
 
+@matching_bp.post("/match/deep-critique")
+@require_auth
+@rate_limit(max_requests=20, window_seconds=60, scope="ai_critique")
+def deep_fit_critique():
+    """Runs an AI qualitative evaluation of resume fit against a target JD."""
+    user_id = g.user_id
+    body = request.get_json(silent=True) or {}
+    resume_id = body.get("resume_id")
+    jd_id = body.get("jd_id")
+    if not resume_id or not jd_id:
+        raise ApiError("'resume_id' and 'jd_id' are required.")
+
+    sb = get_supabase()
+    resume_res = sb.table("resumes").select("raw_text").eq("id", resume_id).eq("user_id", user_id).execute()
+    jd_res = sb.table("job_descriptions").select("raw_text").eq("id", jd_id).eq("user_id", user_id).execute()
+    if not resume_res.data:
+        raise ApiError("Resume not found.", status_code=404)
+    if not jd_res.data:
+        raise ApiError("Job description not found.", status_code=404)
+
+    prompt = f"""Compare this resume against the job description and give a sharp, realistic recruiter critique.
+
+Job Description:
+{(jd_res.data[0].get('raw_text') or '')[:3000]}
+
+Candidate Resume:
+{(resume_res.data[0].get('raw_text') or '')[:3000]}
+
+Return ONLY valid JSON:
+{{
+  "fit_verdict": "Strong Fit | Moderate Fit | Stretch Role",
+  "must_have_gaps": ["critical gap 1", "critical gap 2"],
+  "nice_to_have_gaps": ["optional skill 1"],
+  "top_strengths": ["specific strength grounded in resume"],
+  "action_plan": ["concrete step 1", "concrete step 2"]
+}}"""
+
+    raw = generate(
+        prompt,
+        system="You are a senior technical recruiter. Be specific, honest, and concise.",
+        temperature=0.4,
+        max_tokens=900,
+        json_mode=True,
+    )
+    try:
+        parsed = _extract_json_payload(raw)
+        if isinstance(parsed, dict):
+            return jsonify(parsed), 200
+    except Exception:
+        pass
+    return jsonify({
+        "fit_verdict": "Critique Generated",
+        "must_have_gaps": [],
+        "nice_to_have_gaps": [],
+        "top_strengths": [raw[:500]],
+        "action_plan": [],
+    }), 200
+
+
 @matching_bp.post("/jd/scrape")
 @require_auth
+@rate_limit(max_requests=25, window_seconds=60, scope="jd_scrape")
 def scrape_jd():
     user_id = g.user_id
     body = request.get_json(silent=True) or {}
@@ -418,13 +428,11 @@ def scrape_jd():
     html_text, final_url = _fetch_safe_html(url)
     soup = BeautifulSoup(html_text, "html.parser")
 
-    # Remove non-content tags
     for el in soup(["script", "style", "noscript", "nav", "header", "footer", "svg"]):
         el.decompose()
 
     page_title = soup.title.string.strip() if soup.title and soup.title.string else ""
 
-    # Look for common job container selectors or fallback to main/body
     candidates = soup.find_all(
         lambda tag: tag.name in ["article", "main", "div", "section"]
         and any(
@@ -488,6 +496,7 @@ def _extract_bullets_from_text(raw_resume_text, limit=6):
 
 @matching_bp.post("/resume/optimize")
 @require_auth
+@rate_limit(max_requests=20, window_seconds=60, scope="ai_optimize")
 def optimize_bullets():
     user_id = g.user_id
     body = request.get_json(silent=True) or {}
@@ -591,6 +600,7 @@ Do not wrap in markdown or add conversational intro/outro text. Return only vali
 
 @matching_bp.post("/resume/ats-export")
 @require_auth
+@rate_limit(max_requests=20, window_seconds=60, scope="ai_ats")
 def build_ats_resume():
     """Builds a structured ATS-friendly resume JSON grounded in the user's real resume and target JD."""
     user_id = g.user_id
@@ -611,15 +621,12 @@ def build_ats_resume():
     if not raw_resume_text:
         raise ApiError("A resume is required to build an ATS-ready export.")
 
-    jd_text = ""
     jd_reqs = []
     if jd_id:
         jd_res = sb.table("job_descriptions").select("raw_text, parsed_requirements").eq("id", jd_id).eq("user_id", user_id).execute()
         if jd_res.data:
-            jd_text = jd_res.data[0].get("raw_text") or ""
             jd_reqs = jd_res.data[0].get("parsed_requirements") or []
 
-    # Deterministic fallback extraction from the user's actual resume
     lines = [l.strip() for l in raw_resume_text.splitlines() if l.strip()]
     email_match = re.search(r"[A-Za-z0-9._%+-]+@[A-Za-z0-9.-]+\.[A-Za-z]{2,}", raw_resume_text)
     inferred_name = (
@@ -697,6 +704,7 @@ Return ONLY valid JSON with keys:
 @matching_bp.post("/cover-letter")
 @matching_bp.post("/matcher/cover-letter")
 @require_auth
+@rate_limit(max_requests=20, window_seconds=60, scope="ai_cover_letter")
 def generate_cover_letter():
     user_id = g.user_id
     body = request.get_json(silent=True) or {}

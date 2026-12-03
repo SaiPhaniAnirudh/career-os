@@ -1,10 +1,11 @@
 // ─── Career OS: Dashboard Page ───
-import { listApplications, getSkillGaps } from '../api.js';
+import { listApplications, getSkillGaps, listLiveJobs, createApplication } from '../api.js';
 import { getUserDisplayName } from '../auth.js';
 import { store } from '../state.js';
 import { navigate } from '../router.js';
 import { showToast } from '../components/toast.js';
-import { escapeHtml, formatShortDate } from '../utils/sanitize.js';
+import { escapeHtml, escapeAttr, safeHttpUrl, formatShortDate } from '../utils/sanitize.js';
+import { getPreferences } from '../utils/preferences.js';
 
 export async function renderDashboard(container) {
   const displayName = getUserDisplayName(store.get('user'));
@@ -71,6 +72,21 @@ export async function renderDashboard(container) {
         </div>
       </div>
     </div>
+
+    <div class="glass-card-static" id="dashboard-live-jobs" style="margin-top:var(--space-6);padding:var(--space-6)">
+      <div style="display:flex;justify-content:space-between;align-items:center;margin-bottom:var(--space-4);flex-wrap:wrap;gap:var(--space-2)">
+        <div>
+          <h3 style="margin:0">💼 Live Jobs &amp; Internships Matched to You</h3>
+          <p style="margin:2px 0 0;font-size:var(--text-xs);color:var(--text-tertiary)">Real open roles &amp; internships from company career boards</p>
+        </div>
+        <a href="#/jobs" class="btn btn-secondary btn-sm">Explore All Jobs →</a>
+      </div>
+      <div id="dashboard-jobs-list" style="display:grid;grid-template-columns:repeat(auto-fit, minmax(260px, 1fr));gap:var(--space-4)">
+        <div class="skeleton skeleton-card" style="height:110px"></div>
+        <div class="skeleton skeleton-card" style="height:110px"></div>
+        <div class="skeleton skeleton-card" style="height:110px"></div>
+      </div>
+    </div>
   `;
 
   container.querySelectorAll('.quick-action').forEach(el => {
@@ -106,6 +122,12 @@ export async function renderDashboard(container) {
   } else {
     renderSkillGapsSummary(container, { matches_considered: 0, gaps: [] });
   }
+
+  // Load live matched jobs non-blockingly so dashboard stats render immediately
+  const prefs = getPreferences();
+  listLiveJobs({ location: prefs.preferredLocation || 'all', limit: 4 })
+    .then((data) => renderLiveJobsSpotlight(container, data))
+    .catch(() => renderLiveJobsSpotlight(container, { jobs: [] }));
 }
 
 function renderFollowupAlert(container, apps) {
@@ -293,6 +315,68 @@ function renderSkillGapsSummary(container, data) {
       `).join('')}
     </div>
   `;
+}
+
+function renderLiveJobsSpotlight(container, data) {
+  const listEl = container.querySelector('#dashboard-jobs-list');
+  if (!listEl) return;
+  const jobs = (data.jobs || []).slice(0, 4);
+
+  if (jobs.length === 0) {
+    listEl.innerHTML = `
+      <div class="empty-state" style="grid-column:1/-1;padding:var(--space-4)">
+        <p style="margin:0">Explore open roles &amp; internships on the <a href="#/jobs">Jobs &amp; Internships</a> board.</p>
+      </div>
+    `;
+    return;
+  }
+
+  listEl.innerHTML = jobs.map((job, idx) => {
+    const score = Number(job.match_score) || 0;
+    return `
+      <div style="background:var(--bg-input);border:1px solid var(--border-subtle);border-radius:var(--radius-md);padding:var(--space-4);display:flex;flex-direction:column;justify-content:space-between;gap:var(--space-2)">
+        <div>
+          <div style="display:flex;justify-content:space-between;align-items:center;gap:var(--space-2)">
+            <span style="font-size:11px;font-weight:600;color:var(--accent-hover)">${escapeHtml(job.company)}</span>
+            ${score > 0 ? `<span style="font-size:10.5px;font-weight:700;color:var(--success);background:var(--success-bg);padding:1px 7px;border-radius:var(--radius-full)">${score}% fit</span>` : ''}
+          </div>
+          <div style="font-weight:600;font-size:var(--text-sm);color:var(--text-primary);margin:4px 0">${escapeHtml(job.title)}</div>
+          <div style="font-size:11px;color:var(--text-tertiary)">📍 ${escapeHtml(job.location)} · ${escapeHtml(job.job_type === 'internship' ? '🎓 Internship' : job.job_type === 'new_grad' ? '🌱 New Grad' : '💼 Full-Time')}</div>
+        </div>
+        <button type="button" class="btn btn-primary btn-sm dash-apply-job-btn" data-idx="${idx}" style="width:100%;justify-content:center;font-size:11.5px;margin-top:var(--space-1)">
+          🚀 Apply &amp; Track
+        </button>
+      </div>
+    `;
+  }).join('');
+
+  listEl.querySelectorAll('.dash-apply-job-btn').forEach(btn => {
+    btn.addEventListener('click', async () => {
+      const job = jobs[Number(btn.dataset.idx)];
+      const validUrl = safeHttpUrl(job?.apply_url);
+      if (!validUrl) return;
+      window.open(validUrl, '_blank', 'noopener,noreferrer');
+      btn.disabled = true;
+      try {
+        await createApplication({
+          company: job.company,
+          role: job.title,
+          location: job.location,
+          salary: job.salary || null,
+          url: validUrl,
+          stage: 'applied',
+          match_score: job.match_score || null,
+          notes: `Applied via Career OS Dashboard (${job.source}).`,
+        });
+        btn.textContent = '✅ Tracked';
+        showToast(`Applied & tracked ${job.company}!`, 'success');
+      } catch (err) {
+        showToast(`Opened link; tracking note: ${err.message}`, 'info');
+      } finally {
+        btn.disabled = false;
+      }
+    });
+  });
 }
 
 function skeletonCards(n) {

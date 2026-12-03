@@ -1,5 +1,6 @@
 // ─── Career OS: Peer Matchmaking Page ───
 import { getMyPeerProfile, savePeerProfile, listPeers, sendPeerRequest, listPeerRequests, respondPeerRequest } from '../api.js';
+import { supabase } from '../auth.js';
 import { store } from '../state.js';
 import { showToast } from '../components/toast.js';
 import { showModal } from '../components/modal.js';
@@ -699,6 +700,15 @@ export function openPracticeRoomModal(peer = null, initialRoomId = null) {
   const channel = typeof BroadcastChannel !== 'undefined'
     ? new BroadcastChannel(`career_os_mock_${roomId}`)
     : null;
+  let rtChannel = null;
+
+  function broadcastSignal(payload) {
+    const msg = { sender: tabId, ...payload };
+    channel?.postMessage(msg);
+    if (rtChannel) {
+      rtChannel.send({ type: 'broadcast', event: 'signal', payload: msg }).catch(() => {});
+    }
+  }
 
   const peerLabel = peer?.display_name || peer?.target_role || 'Peer Partner';
 
@@ -766,7 +776,7 @@ export function openPracticeRoomModal(peer = null, initialRoomId = null) {
             <video id="room-remote-video" autoplay playsinline style="width:100%;height:100%;object-fit:cover;display:none"></video>
             <div id="room-remote-fallback" style="display:flex;flex-direction:column;align-items:center;gap:6px;color:var(--text-tertiary);text-align:center;padding:var(--space-2)">
               <div style="width:44px;height:44px;border-radius:50%;background:rgba(255,255,255,0.06);display:flex;align-items:center;justify-content:center;font-size:20px">👥</div>
-              <span id="remote-peer-status" style="font-size:11px">Open link in a second tab for local WebRTC sync</span>
+              <span id="remote-peer-status" style="font-size:11px">Share room link with any peer (cross-device live sync active)</span>
               <button type="button" class="btn btn-secondary btn-sm" id="btn-share-invite" style="font-size:10.5px;padding:2px 8px;margin-top:2px">Copy Invite Link</button>
             </div>
             <div style="position:absolute;bottom:8px;left:8px;background:rgba(0,0,0,0.65);padding:2px 8px;border-radius:var(--radius-sm);font-size:11px;color:#fff;backdrop-filter:blur(4px)">
@@ -986,17 +996,17 @@ export function openPracticeRoomModal(peer = null, initialRoomId = null) {
       };
 
       pc.onicecandidate = (event) => {
-        if (event.candidate && channel) {
-          channel.postMessage({ sender: tabId, type: 'candidate', candidate: event.candidate });
+        if (event.candidate) {
+          broadcastSignal({ type: 'candidate', candidate: event.candidate });
         }
       };
 
       pc.onnegotiationneeded = async () => {
-        if (!channel || makingOffer) return;
+        if (makingOffer) return;
         try {
           makingOffer = true;
           await pc.setLocalDescription();
-          channel.postMessage({ sender: tabId, type: 'offer', offer: pc.localDescription });
+          broadcastSignal({ type: 'offer', offer: pc.localDescription });
         } catch (err) {
           console.warn('Negotiation error:', err);
         } finally {
@@ -1008,64 +1018,86 @@ export function openPracticeRoomModal(peer = null, initialRoomId = null) {
     console.warn('RTCPeerConnection initialization error:', err);
   }
 
-  if (channel) {
-    channel.onmessage = async (event) => {
-      const data = event.data;
-      if (!data || data.sender === tabId) return;
+  async function handleIncomingSignal(data) {
+    if (!data || data.sender === tabId) return;
 
-      if (data.type === 'join' && pc) {
-        try {
-          makingOffer = true;
-          const offer = await pc.createOffer();
-          await pc.setLocalDescription(offer);
-          channel.postMessage({ sender: tabId, type: 'offer', offer: pc.localDescription });
-          const remoteStatus = bodyEl.querySelector('#remote-peer-status');
-          if (remoteStatus) remoteStatus.textContent = 'Connecting with peer...';
-        } catch (err) {
-          console.warn('Offer creation error:', err);
-        } finally {
-          makingOffer = false;
-        }
-      } else if (data.type === 'offer' && pc) {
-        try {
-          const polite = tabId > data.sender;
-          const offerCollision = makingOffer || pc.signalingState !== 'stable';
-          if (offerCollision && !polite) return;
+    if (data.type === 'join' && pc) {
+      try {
+        makingOffer = true;
+        const offer = await pc.createOffer();
+        await pc.setLocalDescription(offer);
+        broadcastSignal({ type: 'offer', offer: pc.localDescription });
+        const remoteStatus = bodyEl.querySelector('#remote-peer-status');
+        if (remoteStatus) remoteStatus.textContent = 'Connecting with peer...';
+      } catch (err) {
+        console.warn('Offer creation error:', err);
+      } finally {
+        makingOffer = false;
+      }
+    } else if (data.type === 'offer' && pc) {
+      try {
+        const polite = tabId > data.sender;
+        const offerCollision = makingOffer || pc.signalingState !== 'stable';
+        if (offerCollision && !polite) return;
 
-          await pc.setRemoteDescription(new RTCSessionDescription(data.offer));
-          const answer = await pc.createAnswer();
-          await pc.setLocalDescription(answer);
-          channel.postMessage({ sender: tabId, type: 'answer', answer: pc.localDescription });
+        await pc.setRemoteDescription(new RTCSessionDescription(data.offer));
+        const answer = await pc.createAnswer();
+        await pc.setLocalDescription(answer);
+        broadcastSignal({ type: 'answer', answer: pc.localDescription });
+        const remoteStatus = bodyEl.querySelector('#remote-peer-status');
+        if (remoteStatus) remoteStatus.textContent = 'Peer Connected 🟢';
+      } catch (err) {
+        console.warn('Answer creation error:', err);
+      }
+    } else if (data.type === 'answer' && pc) {
+      try {
+        if (pc.signalingState === 'have-local-offer') {
+          await pc.setRemoteDescription(new RTCSessionDescription(data.answer));
           const remoteStatus = bodyEl.querySelector('#remote-peer-status');
           if (remoteStatus) remoteStatus.textContent = 'Peer Connected 🟢';
-        } catch (err) {
-          console.warn('Answer creation error:', err);
         }
-      } else if (data.type === 'answer' && pc) {
-        try {
-          if (pc.signalingState === 'have-local-offer') {
-            await pc.setRemoteDescription(new RTCSessionDescription(data.answer));
-            const remoteStatus = bodyEl.querySelector('#remote-peer-status');
-            if (remoteStatus) remoteStatus.textContent = 'Peer Connected 🟢';
-          }
-        } catch (err) {
-          console.warn('Set remote description error:', err);
-        }
-      } else if (data.type === 'candidate' && pc) {
-        try {
-          await pc.addIceCandidate(new RTCIceCandidate(data.candidate));
-        } catch (err) {
-          console.warn('Add ice candidate error:', err);
-        }
-      } else if (data.type === 'scratchpad-sync') {
-        const pad = bodyEl.querySelector('#room-scratchpad-input');
-        if (pad && pad.value !== data.text) {
-          pad.value = data.text;
-        }
+      } catch (err) {
+        console.warn('Set remote description error:', err);
       }
-    };
+    } else if (data.type === 'candidate' && pc) {
+      try {
+        await pc.addIceCandidate(new RTCIceCandidate(data.candidate));
+      } catch (err) {
+        console.warn('Add ice candidate error:', err);
+      }
+    } else if (data.type === 'scratchpad-sync') {
+      const pad = bodyEl.querySelector('#room-scratchpad-input');
+      if (pad && pad.value !== data.text) {
+        pad.value = data.text;
+      }
+    }
+  }
 
-    channel.postMessage({ sender: tabId, type: 'join' });
+  if (channel) {
+    channel.onmessage = (event) => handleIncomingSignal(event.data);
+  }
+
+  try {
+    rtChannel = supabase.channel(`career-os-room-${roomId}`, {
+      config: { broadcast: { self: false }, presence: { key: tabId } },
+    });
+    rtChannel
+      .on('broadcast', { event: 'signal' }, ({ payload }) => handleIncomingSignal(payload))
+      .on('presence', { event: 'sync' }, () => {
+        const count = Object.keys(rtChannel.presenceState()).length;
+        const remoteStatus = bodyEl.querySelector('#remote-peer-status');
+        if (remoteStatus && count > 1 && !remoteStatus.textContent.includes('Connected')) {
+          remoteStatus.textContent = `${count} participants in room — syncing WebRTC...`;
+        }
+      })
+      .subscribe((status) => {
+        if (status === 'SUBSCRIBED') {
+          rtChannel.track({ tabId, role: currentRole }).catch(() => {});
+          broadcastSignal({ type: 'join' });
+        }
+      });
+  } catch {
+    broadcastSignal({ type: 'join' });
   }
 
   // Timer controls
@@ -1271,14 +1303,14 @@ Generated by Career OS Peer Matchmaking System.
 ${q.codeSnippet}
 `;
       padEl.value = template + (padEl.value ? '\n\n' + padEl.value : '');
-      channel?.postMessage({ sender: tabId, type: 'scratchpad-sync', text: padEl.value });
+      broadcastSignal({ type: 'scratchpad-sync', text: padEl.value });
       showToast('Question inserted into scratchpad!', 'success');
       bodyEl.querySelector('.ws-tab-btn[data-tab="scratchpad"]')?.click();
     }
   });
 
   padEl?.addEventListener('input', () => {
-    channel?.postMessage({ sender: tabId, type: 'scratchpad-sync', text: padEl.value });
+    broadcastSignal({ type: 'scratchpad-sync', text: padEl.value });
   });
 
   padEl?.addEventListener('keydown', (e) => {
@@ -1288,7 +1320,7 @@ ${q.codeSnippet}
       const end = padEl.selectionEnd;
       padEl.value = padEl.value.substring(0, start) + '  ' + padEl.value.substring(end);
       padEl.selectionStart = padEl.selectionEnd = start + 2;
-      channel?.postMessage({ sender: tabId, type: 'scratchpad-sync', text: padEl.value });
+      broadcastSignal({ type: 'scratchpad-sync', text: padEl.value });
     }
   });
 
@@ -1314,7 +1346,7 @@ ${q.codeSnippet}
     confirmClearArmed = false;
     clearBtn.textContent = '🧹 Clear';
     padEl.value = '';
-    channel?.postMessage({ sender: tabId, type: 'scratchpad-sync', text: '' });
+    broadcastSignal({ type: 'scratchpad-sync', text: '' });
     showToast('Scratchpad cleared', 'info');
   });
 
@@ -1331,7 +1363,7 @@ ${q.codeSnippet}
       }
       if (padEl) {
         padEl.value = snippet + (padEl.value ? '\n' + padEl.value : '');
-        channel?.postMessage({ sender: tabId, type: 'scratchpad-sync', text: padEl.value });
+        broadcastSignal({ type: 'scratchpad-sync', text: padEl.value });
         showToast('Template added to scratchpad', 'success');
       }
     });
@@ -1357,6 +1389,10 @@ ${q.codeSnippet}
     }
     if (channel) {
       channel.close();
+    }
+    if (rtChannel) {
+      supabase.removeChannel(rtChannel).catch(() => {});
+      rtChannel = null;
     }
     if (timerInterval) {
       clearInterval(timerInterval);

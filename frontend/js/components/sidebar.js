@@ -8,12 +8,14 @@ import { showAppDownloadModal } from './app_download.js';
 
 const NAV_ITEMS = [
   { path: '/dashboard',    icon: '📊', label: 'Dashboard' },
+  { path: '/jobs',         icon: '💼', label: 'Jobs & Interns' },
   { path: '/applications', icon: '📋', label: 'Applications' },
   { path: '/analytics',    icon: '📈', label: 'Analytics' },
   { path: '/matcher',      icon: '🎯', label: 'Matcher' },
   { path: '/skill-gaps',   icon: '⚡', label: 'Skill Gaps' },
   { path: '/interview',    icon: '🎤', label: 'Interview' },
   { path: '/peers',        icon: '👥', label: 'Peer Match' },
+  { path: '/settings',     icon: '⚙️', label: 'Settings' },
 ];
 
 let hashListenerBound = false;
@@ -98,7 +100,7 @@ export function renderSidebar() {
         📱 Install / Get App
       </button>
 
-      <div class="sidebar-user" id="sidebar-user-btn" title="View Peer Profile">
+      <div class="sidebar-user" id="sidebar-user-btn" title="Account & Settings">
         <div class="sidebar-avatar">${escapeHtml(initial)}</div>
         <div class="sidebar-user-info">
           <div class="sidebar-user-email">${escapeHtml(email)}</div>
@@ -131,7 +133,7 @@ export function renderSidebar() {
   });
 
   sidebar.querySelector('#sidebar-user-btn')?.addEventListener('click', () => {
-    navigate('/peers');
+    navigate('/settings');
     closeMobileSidebar();
   });
 

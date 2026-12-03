@@ -70,6 +70,9 @@ Frontend variables (see `frontend/.env.example`):
 
 ```
 GET    /api/health
+GET    /api/jobs                (live ATS + remote jobs/internships ranked by resume fit)
+GET    /api/jobs/company        (direct company Greenhouse/Ashby/Lever board lookup)
+POST   /api/jobs/prepare-match  (import full JD & match against resume)
 GET    /api/applications
 GET    /api/applications/analytics
 POST   /api/applications
@@ -84,6 +87,7 @@ POST   /api/jd/submit            (JSON {raw_text})
 POST   /api/jd/scrape            (JSON {url})
 GET    /api/matches
 POST   /api/match                (JSON {resume_id, jd_id})
+POST   /api/match/deep-critique  (JSON {resume_id, jd_id})
 POST   /api/cover-letter         (JSON {resume_id?, jd_id?, company, role, tone})
 POST   /api/interview/start      (JSON {jd_id?, custom_topic?, difficulty?, interview_type?})
 POST   /api/interview/respond    (JSON {session_id, answer})
@@ -121,12 +125,14 @@ All tables have Row Level Security (RLS) enabled so each user only ever accesses
 | Page | Route | Description |
 |------|-------|-------------|
 | Login | `#/login` | Split-screen auth with email/password + Google & GitHub OAuth |
-| Dashboard | `#/dashboard` | Stats overview, quick actions, skill gaps widget, recent activity |
+| Dashboard | `#/dashboard` | Stats overview, pipeline bar, live matched jobs spotlight, skill gaps |
+| Jobs & Interns | `#/jobs` | Real-time company ATS & remote jobs/internships matched to resume |
 | Applications | `#/applications` | Kanban board with salary, location, job URL, and drag-and-drop |
-| Matcher | `#/matcher` | Resume upload + JD paste → animated match score, suggestions, report export |
+| Matcher | `#/matcher` | Resume upload + JD paste/scrape → match score, deep critique, ATS resume |
 | Skill Gaps | `#/skill-gaps` | Ranked missing skills aggregation across all your target job descriptions |
-| Interview | `#/interview` | AI mock interview with role customization, past session history, transcript export |
-| Peer Match | `#/peers` | Discover peer practice partners, view compatibility, send mock practice requests |
+| Interview | `#/interview` | AI mock interview with voice, rubric scorecard, whiteboard, past sessions |
+| Peer Match | `#/peers` | Discover peer practice partners, cross-device WebRTC mock rooms |
+| Settings | `#/settings` | Default currency (INR/USD/GBP/EUR), location, AI voice speed, JSON export |
 
 ## Testing
 

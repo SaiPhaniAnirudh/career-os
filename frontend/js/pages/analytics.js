@@ -1,6 +1,7 @@
 // ─── Career OS: Analytics & Conversion Funnel Page ───
 import { getApplicationAnalytics } from '../api.js';
 import { escapeHtml } from '../utils/sanitize.js';
+import { getPreferences, savePreferences, CURRENCY_META, formatMoney } from '../utils/preferences.js';
 
 export async function renderAnalytics(container) {
   container.innerHTML = `
@@ -280,51 +281,56 @@ export async function renderAnalytics(container) {
           <div>
             <h3 style="margin:0 0 var(--space-1)">💰 Offer Comparison &amp; Total Compensation (TC) Calculator</h3>
             <p style="margin:0;font-size:var(--text-xs);color:var(--text-secondary)">
-              Side-by-side breakdown of base salary, equity vesting, target bonus, and 4-year financial trajectory.
+              Side-by-side breakdown of base salary, equity/ESOP vesting, target bonus, and 4-year trajectory in INR (LPA), USD, GBP, or EUR.
             </p>
           </div>
-          <button type="button" class="btn btn-secondary btn-sm" id="reset-offers-btn">Reset Defaults</button>
+          <div style="display:flex;gap:var(--space-2);align-items:center;flex-wrap:wrap">
+            <select class="input" id="tc-currency-select" aria-label="Compensation currency" style="width:auto;font-size:var(--text-xs);padding:4px 28px 4px 10px">
+              ${Object.values(CURRENCY_META).map(c => `<option value="${c.code}">${c.label}</option>`).join('')}
+            </select>
+            <button type="button" class="btn btn-secondary btn-sm" id="reset-offers-btn">Reset Defaults</button>
+          </div>
         </div>
 
         <div style="display:grid;grid-template-columns:repeat(auto-fit, minmax(280px, 1fr));gap:var(--space-6)">
           <!-- Offer A -->
           <div id="offer-card-a" style="background:var(--bg-input);padding:var(--space-4);border-radius:var(--radius-lg);border:1px solid var(--border-subtle);transition:border-color var(--duration-fast), box-shadow var(--duration-fast)">
             <div style="display:flex;justify-content:space-between;align-items:center;margin-bottom:var(--space-3);gap:var(--space-2)">
-              <input class="input" id="off-a-name" value="Offer A (e.g. Enterprise)" style="font-weight:600;font-size:var(--text-sm);padding:var(--space-1) var(--space-2);width:65%">
+              <input class="input" id="off-a-name" value="Offer A (e.g. MNC / GCC)" style="font-weight:600;font-size:var(--text-sm);padding:var(--space-1) var(--space-2);width:65%">
               <span id="off-a-badge" style="font-size:var(--text-xs);color:var(--accent-solid);font-weight:600">Company A</span>
             </div>
 
             <div class="grid-2" style="font-size:var(--text-xs)">
               <div>
-                <label for="off-a-base">Base Salary ($)</label>
-                <input class="input" id="off-a-base" type="number" min="0" value="145000" style="padding:var(--space-1) var(--space-2)">
+                <label for="off-a-base">Base Salary (<span class="tc-sym">₹</span>)</label>
+                <input class="input" id="off-a-base" type="number" min="0" value="1800000" style="padding:var(--space-1) var(--space-2)">
               </div>
               <div>
-                <label for="off-a-bonus">Target Bonus (%)</label>
+                <label for="off-a-bonus">Variable / Bonus (%)</label>
                 <input class="input" id="off-a-bonus" type="number" min="0" max="500" value="15" style="padding:var(--space-1) var(--space-2)">
               </div>
               <div>
-                <label for="off-a-signon">Sign-on Bonus ($)</label>
-                <input class="input" id="off-a-signon" type="number" min="0" value="15000" style="padding:var(--space-1) var(--space-2)">
+                <label for="off-a-signon">Joining / Sign-on (<span class="tc-sym">₹</span>)</label>
+                <input class="input" id="off-a-signon" type="number" min="0" value="200000" style="padding:var(--space-1) var(--space-2)">
               </div>
               <div>
-                <label for="off-a-equity">4-Yr Equity Grant ($)</label>
-                <input class="input" id="off-a-equity" type="number" min="0" value="120000" style="padding:var(--space-1) var(--space-2)">
+                <label for="off-a-equity">4-Yr Equity / ESOP (<span class="tc-sym">₹</span>)</label>
+                <input class="input" id="off-a-equity" type="number" min="0" value="1600000" style="padding:var(--space-1) var(--space-2)">
               </div>
             </div>
 
             <div style="margin-top:var(--space-4);padding-top:var(--space-3);border-top:1px solid rgba(255,255,255,0.06)">
-              <div style="display:flex;justify-content:space-between;font-size:var(--text-xs);margin-bottom:4px">
+              <div style="display:flex;justify-content:space-between;font-size:var(--text-xs);margin-bottom:4px;gap:var(--space-2)">
                 <span style="color:var(--text-secondary)">Year 1 Total Comp:</span>
-                <strong id="off-a-y1" style="font-size:var(--text-base);color:var(--success)">$211,750</strong>
+                <strong id="off-a-y1" style="font-size:var(--text-sm);color:var(--success)">—</strong>
               </div>
-              <div style="display:flex;justify-content:space-between;font-size:var(--text-xs);margin-bottom:4px">
+              <div style="display:flex;justify-content:space-between;font-size:var(--text-xs);margin-bottom:4px;gap:var(--space-2)">
                 <span style="color:var(--text-secondary)">Annual Ongoing TC:</span>
-                <span id="off-a-annual" style="color:var(--text-primary)">$196,750 / yr</span>
+                <span id="off-a-annual" style="color:var(--text-primary)">—</span>
               </div>
-              <div style="display:flex;justify-content:space-between;font-size:var(--text-xs)">
+              <div style="display:flex;justify-content:space-between;font-size:var(--text-xs);gap:var(--space-2)">
                 <span style="color:var(--text-secondary)">4-Year Cumulative:</span>
-                <strong id="off-a-4yr" style="color:var(--accent-solid)">$802,000</strong>
+                <strong id="off-a-4yr" style="color:var(--accent-solid)">—</strong>
               </div>
             </div>
           </div>
@@ -332,41 +338,41 @@ export async function renderAnalytics(container) {
           <!-- Offer B -->
           <div id="offer-card-b" class="offer-card-winner" style="background:var(--bg-input);padding:var(--space-4);border-radius:var(--radius-lg);border:1px solid var(--border-subtle);transition:border-color var(--duration-fast), box-shadow var(--duration-fast)">
             <div style="display:flex;justify-content:space-between;align-items:center;margin-bottom:var(--space-3);gap:var(--space-2)">
-              <input class="input" id="off-b-name" value="Offer B (e.g. Growth Startup)" style="font-weight:600;font-size:var(--text-sm);padding:var(--space-1) var(--space-2);width:65%">
+              <input class="input" id="off-b-name" value="Offer B (e.g. Product Startup)" style="font-weight:600;font-size:var(--text-sm);padding:var(--space-1) var(--space-2);width:65%">
               <span id="off-b-badge" style="font-size:var(--text-xs);color:var(--success);font-weight:600">🏆 Higher Y1</span>
             </div>
 
             <div class="grid-2" style="font-size:var(--text-xs)">
               <div>
-                <label for="off-b-base">Base Salary ($)</label>
-                <input class="input" id="off-b-base" type="number" min="0" value="160000" style="padding:var(--space-1) var(--space-2)">
+                <label for="off-b-base">Base Salary (<span class="tc-sym">₹</span>)</label>
+                <input class="input" id="off-b-base" type="number" min="0" value="2200000" style="padding:var(--space-1) var(--space-2)">
               </div>
               <div>
-                <label for="off-b-bonus">Target Bonus (%)</label>
+                <label for="off-b-bonus">Variable / Bonus (%)</label>
                 <input class="input" id="off-b-bonus" type="number" min="0" max="500" value="10" style="padding:var(--space-1) var(--space-2)">
               </div>
               <div>
-                <label for="off-b-signon">Sign-on Bonus ($)</label>
-                <input class="input" id="off-b-signon" type="number" min="0" value="25000" style="padding:var(--space-1) var(--space-2)">
+                <label for="off-b-signon">Joining / Sign-on (<span class="tc-sym">₹</span>)</label>
+                <input class="input" id="off-b-signon" type="number" min="0" value="300000" style="padding:var(--space-1) var(--space-2)">
               </div>
               <div>
-                <label for="off-b-equity">4-Yr Equity Grant ($)</label>
-                <input class="input" id="off-b-equity" type="number" min="0" value="80000" style="padding:var(--space-1) var(--space-2)">
+                <label for="off-b-equity">4-Yr Equity / ESOP (<span class="tc-sym">₹</span>)</label>
+                <input class="input" id="off-b-equity" type="number" min="0" value="1200000" style="padding:var(--space-1) var(--space-2)">
               </div>
             </div>
 
             <div style="margin-top:var(--space-4);padding-top:var(--space-3);border-top:1px solid rgba(255,255,255,0.06)">
-              <div style="display:flex;justify-content:space-between;font-size:var(--text-xs);margin-bottom:4px">
+              <div style="display:flex;justify-content:space-between;font-size:var(--text-xs);margin-bottom:4px;gap:var(--space-2)">
                 <span style="color:var(--text-secondary)">Year 1 Total Comp:</span>
-                <strong id="off-b-y1" style="font-size:var(--text-base);color:var(--success)">$221,000</strong>
+                <strong id="off-b-y1" style="font-size:var(--text-sm);color:var(--success)">—</strong>
               </div>
-              <div style="display:flex;justify-content:space-between;font-size:var(--text-xs);margin-bottom:4px">
+              <div style="display:flex;justify-content:space-between;font-size:var(--text-xs);margin-bottom:4px;gap:var(--space-2)">
                 <span style="color:var(--text-secondary)">Annual Ongoing TC:</span>
-                <span id="off-b-annual" style="color:var(--text-primary)">$196,000 / yr</span>
+                <span id="off-b-annual" style="color:var(--text-primary)">—</span>
               </div>
-              <div style="display:flex;justify-content:space-between;font-size:var(--text-xs)">
+              <div style="display:flex;justify-content:space-between;font-size:var(--text-xs);gap:var(--space-2)">
                 <span style="color:var(--text-secondary)">4-Year Cumulative:</span>
-                <strong id="off-b-4yr" style="color:var(--accent-solid)">$809,000</strong>
+                <strong id="off-b-4yr" style="color:var(--accent-solid)">—</strong>
               </div>
             </div>
           </div>
@@ -374,7 +380,7 @@ export async function renderAnalytics(container) {
 
         <!-- Delta comparison pill -->
         <div id="offer-delta-pill" style="margin-top:var(--space-4);padding:var(--space-3);background:rgba(52,211,153,0.1);border-radius:var(--radius-md);font-size:var(--text-xs);color:var(--success);text-align:center;font-weight:600">
-          💡 Offer B (e.g. Growth Startup) delivers +$9,250 (+4.4%) higher Year 1 Total Comp.
+          Calculating...
         </div>
       </div>
     `;
@@ -383,6 +389,18 @@ export async function renderAnalytics(container) {
   }
 
   function setupOfferCalculator(el) {
+    const CURRENCY_DEFAULTS = {
+      INR: { aBase: '1800000', aBonus: '15', aSign: '200000', aEq: '1600000', bBase: '2200000', bBonus: '10', bSign: '300000', bEq: '1200000' },
+      USD: { aBase: '145000', aBonus: '15', aSign: '15000', aEq: '120000', bBase: '160000', bBonus: '10', bSign: '25000', bEq: '80000' },
+      GBP: { aBase: '85000', aBonus: '12', aSign: '10000', aEq: '60000', bBase: '95000', bBonus: '10', bSign: '12000', bEq: '40000' },
+      EUR: { aBase: '90000', aBonus: '12', aSign: '10000', aEq: '60000', bBase: '100000', bBonus: '10', bSign: '15000', bEq: '50000' },
+    };
+
+    const currSelect = el.querySelector('#tc-currency-select');
+    let currentCurrency = getPreferences().currency || 'INR';
+    if (!CURRENCY_META[currentCurrency]) currentCurrency = 'INR';
+    if (currSelect) currSelect.value = currentCurrency;
+
     const inputs = [
       '#off-a-name', '#off-a-base', '#off-a-bonus', '#off-a-signon', '#off-a-equity',
       '#off-b-name', '#off-b-base', '#off-b-bonus', '#off-b-signon', '#off-b-equity',
@@ -392,7 +410,25 @@ export async function renderAnalytics(container) {
       return Math.max(0, Number(el.querySelector(sel)?.value) || 0);
     }
 
+    function applyDefaultsForCurrency(code) {
+      const d = CURRENCY_DEFAULTS[code] || CURRENCY_DEFAULTS.INR;
+      el.querySelector('#off-a-name').value = code === 'INR' ? 'Offer A (e.g. MNC / GCC)' : 'Offer A (e.g. Enterprise)';
+      el.querySelector('#off-a-base').value = d.aBase;
+      el.querySelector('#off-a-bonus').value = d.aBonus;
+      el.querySelector('#off-a-signon').value = d.aSign;
+      el.querySelector('#off-a-equity').value = d.aEq;
+
+      el.querySelector('#off-b-name').value = code === 'INR' ? 'Offer B (e.g. Product Startup)' : 'Offer B (e.g. Growth Startup)';
+      el.querySelector('#off-b-base').value = d.bBase;
+      el.querySelector('#off-b-bonus').value = d.bBonus;
+      el.querySelector('#off-b-signon').value = d.bSign;
+      el.querySelector('#off-b-equity').value = d.bEq;
+    }
+
     function recalc() {
+      const sym = (CURRENCY_META[currentCurrency] || CURRENCY_META.INR).symbol;
+      el.querySelectorAll('.tc-sym').forEach(s => { s.textContent = sym; });
+
       const aBase = numVal('#off-a-base');
       const aBonus = numVal('#off-a-bonus');
       const aSignon = numVal('#off-a-signon');
@@ -415,13 +451,13 @@ export async function renderAnalytics(container) {
       const bAnnualOngoing = bBase + bAnnualBonus + bAnnualEquity;
       const b4Yr = (bBase + bAnnualBonus) * 4 + bSignon + bEquity;
 
-      el.querySelector('#off-a-y1').textContent = `$${Math.round(aY1).toLocaleString()}`;
-      el.querySelector('#off-a-annual').textContent = `$${Math.round(aAnnualOngoing).toLocaleString()} / yr`;
-      el.querySelector('#off-a-4yr').textContent = `$${Math.round(a4Yr).toLocaleString()}`;
+      el.querySelector('#off-a-y1').textContent = formatMoney(aY1, currentCurrency);
+      el.querySelector('#off-a-annual').textContent = `${formatMoney(aAnnualOngoing, currentCurrency)} / yr`;
+      el.querySelector('#off-a-4yr').textContent = formatMoney(a4Yr, currentCurrency);
 
-      el.querySelector('#off-b-y1').textContent = `$${Math.round(bY1).toLocaleString()}`;
-      el.querySelector('#off-b-annual').textContent = `$${Math.round(bAnnualOngoing).toLocaleString()} / yr`;
-      el.querySelector('#off-b-4yr').textContent = `$${Math.round(b4Yr).toLocaleString()}`;
+      el.querySelector('#off-b-y1').textContent = formatMoney(bY1, currentCurrency);
+      el.querySelector('#off-b-annual').textContent = `${formatMoney(bAnnualOngoing, currentCurrency)} / yr`;
+      el.querySelector('#off-b-4yr').textContent = formatMoney(b4Yr, currentCurrency);
 
       const deltaPill = el.querySelector('#offer-delta-pill');
       const cardA = el.querySelector('#offer-card-a');
@@ -449,37 +485,39 @@ export async function renderAnalytics(container) {
       } else if (diffY1 >= 0) {
         const pct = aY1 > 0 ? ((diffY1 / aY1) * 100).toFixed(1) : '0.0';
         const fourYrNote = diff4Yr >= 0
-          ? `+$${Math.round(diff4Yr).toLocaleString()} over 4 yrs`
-          : `-$${Math.round(Math.abs(diff4Yr)).toLocaleString()} over 4 yrs`;
-        deltaPill.textContent = `💡 ${bName} delivers +$${Math.round(diffY1).toLocaleString()} (+${pct}%) higher Year 1 TC (${fourYrNote}).`;
+          ? `+${formatMoney(diff4Yr, currentCurrency)} over 4 yrs`
+          : `-${formatMoney(Math.abs(diff4Yr), currentCurrency)} over 4 yrs`;
+        deltaPill.textContent = `💡 ${bName} delivers +${formatMoney(diffY1, currentCurrency)} (+${pct}%) higher Year 1 TC (${fourYrNote}).`;
       } else {
         const absDiff = Math.abs(diffY1);
         const pct = bY1 > 0 ? ((absDiff / bY1) * 100).toFixed(1) : '0.0';
         const fourYrNote = diff4Yr <= 0
-          ? `+$${Math.round(Math.abs(diff4Yr)).toLocaleString()} over 4 yrs`
-          : `-$${Math.round(diff4Yr).toLocaleString()} over 4 yrs`;
-        deltaPill.textContent = `💡 ${aName} delivers +$${Math.round(absDiff).toLocaleString()} (+${pct}%) higher Year 1 TC (${fourYrNote}).`;
+          ? `+${formatMoney(Math.abs(diff4Yr), currentCurrency)} over 4 yrs`
+          : `-${formatMoney(diff4Yr, currentCurrency)} over 4 yrs`;
+        deltaPill.textContent = `💡 ${aName} delivers +${formatMoney(absDiff, currentCurrency)} (+${pct}%) higher Year 1 TC (${fourYrNote}).`;
       }
     }
+
+    currSelect?.addEventListener('change', (e) => {
+      currentCurrency = e.target.value;
+      savePreferences({ currency: currentCurrency });
+      applyDefaultsForCurrency(currentCurrency);
+      recalc();
+    });
 
     inputs.forEach(sel => {
       el.querySelector(sel)?.addEventListener('input', recalc);
     });
 
     el.querySelector('#reset-offers-btn')?.addEventListener('click', () => {
-      el.querySelector('#off-a-name').value = 'Offer A (e.g. Enterprise)';
-      el.querySelector('#off-a-base').value = '145000';
-      el.querySelector('#off-a-bonus').value = '15';
-      el.querySelector('#off-a-signon').value = '15000';
-      el.querySelector('#off-a-equity').value = '120000';
-
-      el.querySelector('#off-b-name').value = 'Offer B (e.g. Growth Startup)';
-      el.querySelector('#off-b-base').value = '160000';
-      el.querySelector('#off-b-bonus').value = '10';
-      el.querySelector('#off-b-signon').value = '25000';
-      el.querySelector('#off-b-equity').value = '80000';
+      applyDefaultsForCurrency(currentCurrency);
       recalc();
     });
+
+    if (currentCurrency !== 'INR') {
+      applyDefaultsForCurrency(currentCurrency);
+    }
+    recalc();
   }
 
   await loadAnalytics();

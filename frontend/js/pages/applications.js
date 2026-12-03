@@ -1,5 +1,6 @@
 // ─── Career OS: Applications Page (Kanban) ───
 import { listApplications, createApplication, updateApplication, deleteApplication, generateCoverLetter } from '../api.js';
+import { navigate } from '../router.js';
 import { showToast } from '../components/toast.js';
 import { showModal } from '../components/modal.js';
 import { escapeHtml, escapeAttr, safeHttpUrl, formatShortDate, copyToClipboard, downloadTextFile } from '../utils/sanitize.js';
@@ -242,6 +243,7 @@ function renderBoard(container, apps, { filterFollowupOnly = false, searchQuery 
                 style="font-size:10.5px;padding:2px 22px 2px 6px;min-height:24px;width:auto;background-position:right 6px center">
                 ${STAGES.map(s => `<option value="${s}" ${s === app.stage ? 'selected' : ''}>${s}</option>`).join('')}
               </select>
+              <button type="button" class="btn-ghost btn-icon btn-sm mock-app-btn" data-id="${escapeAttr(app.id)}" title="Practice Mock Interview for this Role">🎤</button>
               <button type="button" class="btn-ghost btn-icon btn-sm cl-app-btn" data-id="${escapeAttr(app.id)}" title="Generate AI Cover Letter">📜</button>
               <button type="button" class="btn-ghost btn-icon btn-sm edit-app-btn" data-id="${escapeAttr(app.id)}" title="Edit / Activity Timeline">✏️</button>
               <button type="button" class="btn-ghost btn-icon btn-sm delete-app-btn" data-id="${escapeAttr(app.id)}" title="Delete">🗑️</button>
@@ -261,6 +263,16 @@ function renderBoard(container, apps, { filterFollowupOnly = false, searchQuery 
       sel.addEventListener('change', (e) => {
         e.stopPropagation();
         if (onStageChange) onStageChange(sel.dataset.id, sel.value);
+      });
+    });
+
+    zone.querySelectorAll('.mock-app-btn').forEach(btn => {
+      btn.addEventListener('click', (e) => {
+        e.stopPropagation();
+        const app = apps.find(a => a.id === btn.dataset.id);
+        if (app) {
+          navigate(`/interview?topic=${encodeURIComponent(`${app.role} at ${app.company}`)}`);
+        }
       });
     });
 

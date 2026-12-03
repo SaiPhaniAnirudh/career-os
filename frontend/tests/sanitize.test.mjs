@@ -9,6 +9,8 @@ import {
   formatSafeMarkdown,
 } from '../js/utils/sanitize.js';
 
+import { formatMoney } from '../js/utils/currency.js';
+
 test('escapeHtml escapes all dangerous HTML characters', () => {
   assert.equal(escapeHtml('<script>alert("x")</script>'), '&lt;script&gt;alert(&quot;x&quot;)&lt;/script&gt;');
   assert.equal(escapeHtml("O'Reilly & Co"), 'O&#39;Reilly &amp; Co');
@@ -40,4 +42,11 @@ test('formatSafeMarkdown escapes HTML and renders headings, bold, and bullets', 
   assert.ok(html.includes('<h4>Strengths</h4>'));
   assert.ok(html.includes('<ul><li><strong>Clear</strong> &lt;script&gt;alert(1)&lt;/script&gt;</li></ul>'));
   assert.ok(html.includes('<p>Nice job</p>'));
+});
+
+test('formatMoney formats INR with LPA and USD cleanly', () => {
+  const inr = formatMoney(1800000, 'INR');
+  assert.ok(inr.includes('₹') && inr.includes('18.0 LPA'), inr);
+  const usd = formatMoney(150000, 'USD');
+  assert.equal(usd, '$150,000');
 });

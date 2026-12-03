@@ -606,6 +606,8 @@ def test_resume_optimize():
     with patch("routes.matching.get_supabase") as mock_sb, \
          patch("services.auth.get_supabase") as mock_auth_sb, \
          patch("routes.matching.generate") as mock_generate:
+        from services.rate_limit import reset_rate_limits
+        reset_rate_limits()
 
         _mock_auth_user(mock_auth_sb, user_id="u1")
 
@@ -736,6 +738,189 @@ def test_supabase_client_thread_isolation():
     print("test_supabase_client_thread_isolation PASSED")
 
 
+def test_skill_aliases_and_phrases():
+    from services.skill_matcher import extract_skills, score_skill_overlap
+
+    resume = extract_skills("Built ReactJS and Node.js services with Postgres, K8s, and System Design.")
+    jd = extract_skills("Seeking engineer with React, Node, PostgreSQL, Kubernetes, and system design.")
+    assert "react" in resume and "react" in jd
+    assert "postgresql" in resume and "postgresql" in jd
+    assert "kubernetes" in resume and "kubernetes" in jd
+    assert "system design" in resume and "system design" in jd
+
+    score, matched, missing = score_skill_overlap(resume, jd)
+    assert score >= 80.0, (score, matched, missing)
+    assert "react" in matched and "postgresql" in matched and "system design" in matched
+    print("test_skill_aliases_and_phrases PASSED")
+
+
+def test_rate_limiter_enforced():
+    from flask import Flask, g
+    from services.rate_limit import rate_limit, reset_rate_limits
+
+    reset_rate_limits()
+    test_app = Flask(__name__)
+
+    @test_app.get("/limited")
+    @rate_limit(max_requests=2, window_seconds=60, scope="unit_test")
+    def _limited():
+        return {"ok": True}, 200
+
+    client = test_app.test_client()
+    with test_app.app_context():
+        g.user_id = "user-rl-1"
+    assert client.get("/limited").status_code == 200
+    assert client.get("/limited").status_code == 200
+    r3 = client.get("/limited")
+    assert r3.status_code == 429
+    assert "Retry-After" in r3.headers
+    reset_rate_limits()
+    print("test_rate_limiter_enforced PASSED")
+
+
+def test_interview_structured_feedback_parsing():
+    import app as app_module
+
+    with patch("routes.interview.get_supabase") as mock_sb, \
+         patch("services.auth.get_supabase") as mock_auth_sb, \
+         patch("routes.interview.llm_client.generate") as mock_gen:
+        from services.rate_limit import reset_rate_limits
+        reset_rate_limits()
+
+        _mock_auth_user(mock_auth_sb, user_id="u1")
+        session_row = {
+            "id": "sess-fb",
+            "user_id": "u1",
+            "transcript": [
+                {"role": "interviewer", "content": "Explain caching strategies."},
+                {"role": "candidate", "content": "Write-through and cache-aside with Redis TTL."},
+            ],
+        }
+        mock_gen.return_value = """```json
+        {"overall_score": 86, "dimensions": {"technical_depth": 5, "problem_solving": 4, "communication": 4, "star_structure": 4}, "summary": "Strong technical clarity on Redis cache-aside."}
+        ```"""
+        tbl = make_chainable_table([session_row])
+        mock_sb.return_value.table.return_value = tbl
+
+        client = app_module.app.test_client()
+        r = client.post(
+            "/api/interview/feedback",
+            json={"session_id": "sess-fb"},
+            headers={"Authorization": "Bearer faketoken"},
+        )
+        assert r.status_code == 200, r.get_json()
+        update_arg = tbl.update.call_args[0][0]
+        assert update_arg["feedback"]["overall_score"] == 86
+        assert update_arg["feedback"]["dimensions"]["technical_depth"] == 5
+        assert "Redis" in update_arg["feedback"]["summary"]
+
+    print("test_interview_structured_feedback_parsing PASSED")
+
+
+def test_live_jobs_feed_filtering_and_company_lookup():
+    import app as app_module
+    from routes.jobs import reset_jobs_cache
+    from services.rate_limit import reset_rate_limits
+
+    reset_jobs_cache()
+    reset_rate_limits()
+
+    sample_jobs = [
+        {
+            "id": "greenhouse:stripe:1",
+            "external_id": "1",
+            "board_slug": "stripe",
+            "source": "Greenhouse",
+            "company": "Stripe",
+            "title": "Software Engineer Intern (Hyderabad)",
+            "department": "Engineering",
+            "location": "Hyderabad, India",
+            "is_india": True,
+            "is_hyderabad": True,
+            "is_remote": False,
+            "job_type": "internship",
+            "salary": None,
+            "posted_at": "2026-12-01T00:00:00Z",
+            "apply_url": "https://stripe.com/jobs/1",
+            "snippet": "Python React PostgreSQL Docker",
+            "description_text": "Python React PostgreSQL Docker distributed systems",
+            "has_full_jd": False,
+            "skills": ["python", "react", "postgresql", "docker"],
+        },
+        {
+            "id": "remotive:remotive:2",
+            "external_id": "2",
+            "board_slug": "remotive",
+            "source": "Remotive",
+            "company": "RemoteCo",
+            "title": "Senior Go Engineer",
+            "department": "Backend",
+            "location": "USA Only",
+            "is_india": False,
+            "is_hyderabad": False,
+            "is_remote": True,
+            "job_type": "full_time",
+            "salary": "$180k",
+            "posted_at": "2026-11-28T00:00:00Z",
+            "apply_url": "https://remotive.com/jobs/2",
+            "snippet": "Go Kubernetes",
+            "description_text": "Go Kubernetes",
+            "has_full_jd": False,
+            "skills": ["go", "kubernetes"],
+        },
+    ]
+
+    with patch("routes.jobs.get_supabase") as mock_sb, \
+         patch("services.auth.get_supabase") as mock_auth_sb, \
+         patch("routes.jobs._collect_all_jobs", return_value=(sample_jobs, ["Greenhouse:Stripe", "Remotive"])), \
+         patch("routes.jobs._fetch_greenhouse_board", return_value=[sample_jobs[0]]):
+
+        _mock_auth_user(mock_auth_sb, user_id="u1")
+
+        def table_side_effect(name):
+            if name == "resumes":
+                return make_chainable_table([{"id": "res-1", "raw_text": "Python React PostgreSQL", "parsed_skills": ["python", "react", "postgresql"]}])
+            if name == "peer_profiles":
+                return make_chainable_table([{"target_role": "Software Engineer", "skills": ["docker"]}])
+            return make_chainable_table([{"id": "jd-new", "raw_text": "Python React", "parsed_requirements": ["python", "react"]}])
+
+        mock_sb.return_value.table.side_effect = table_side_effect
+
+        client = app_module.app.test_client()
+        headers = {"Authorization": "Bearer faketoken"}
+
+        r = client.get("/api/jobs?location=hyderabad&type=internship", headers=headers)
+        assert r.status_code == 200, r.get_json()
+        data = r.get_json()
+        assert len(data["jobs"]) == 1
+        assert data["jobs"][0]["company"] == "Stripe"
+        assert data["jobs"][0]["match_score"] == 100.0
+
+        r_bad = client.get("/api/jobs/company?provider=greenhouse&slug=bad/slug!", headers=headers)
+        assert r_bad.status_code == 400
+
+        r_co = client.get("/api/jobs/company?provider=greenhouse&slug=stripe", headers=headers)
+        assert r_co.status_code == 200, r_co.get_json()
+        assert len(r_co.get_json()["jobs"]) == 1
+
+        r_prep = client.post(
+            "/api/jobs/prepare-match",
+            json={
+                "title": "Software Engineer Intern",
+                "company": "Stripe",
+                "source": "Greenhouse",
+                "board_slug": "stripe",
+                "external_id": "1",
+                "description_text": "Full stack role requiring Python, React, PostgreSQL, Docker, and Kubernetes in Hyderabad.",
+            },
+            headers=headers,
+        )
+        assert r_prep.status_code == 201, r_prep.get_json()
+        assert r_prep.get_json()["jd"]["id"] == "jd-new"
+
+    print("test_live_jobs_feed_filtering_and_company_lookup PASSED")
+
+
 if __name__ == "__main__":
     test_applications_crud()
     test_missing_auth_header_rejected()
@@ -754,4 +939,8 @@ if __name__ == "__main__":
     test_resume_optimize()
     test_application_analytics()
     test_supabase_client_thread_isolation()
+    test_skill_aliases_and_phrases()
+    test_rate_limiter_enforced()
+    test_interview_structured_feedback_parsing()
+    test_live_jobs_feed_filtering_and_company_lookup()
     print("ALL TESTS PASSED")

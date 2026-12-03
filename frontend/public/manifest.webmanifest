@@ -34,6 +34,11 @@
   ],
   "shortcuts": [
     {
+      "name": "Jobs & Internships",
+      "url": "/#/jobs",
+      "description": "Browse live company roles & internships matched to your resume"
+    },
+    {
       "name": "Resume Matcher",
       "url": "/#/matcher",
       "description": "Compare resume to job descriptions"

@@ -9,6 +9,8 @@ import {
   generateCoverLetter,
   listResumes,
   listJDs,
+  listMatches,
+  deepFitCritique,
   buildATSResume,
   createApplication,
 } from '../api.js';
@@ -132,6 +134,8 @@ export async function renderMatcher(container) {
     </div>
 
     <div id="match-result"></div>
+
+    <div id="match-history-section" style="margin-top:var(--space-8);display:none"></div>
   `;
 
   const uploadArea = container.querySelector('#resume-upload-area');
@@ -143,10 +147,14 @@ export async function renderMatcher(container) {
   const savedResumesSel = container.querySelector('#saved-resumes-select');
   const savedJdsSel = container.querySelector('#saved-jds-select');
 
-  // Populate saved resumes & JDs non-blockingly
+  // Populate saved resumes, JDs, & match history non-blockingly
   let savedResumes = [];
   let savedJds = [];
-  Promise.allSettled([listResumes(), listJDs()]).then(([resRes, jdRes]) => {
+  const urlQuery = (window.location.hash || '').split('?')[1] || '';
+  const queryParams = new URLSearchParams(urlQuery);
+  const prefillJdId = queryParams.get('jd_id');
+
+  Promise.allSettled([listResumes(), listJDs(), listMatches()]).then(([resRes, jdRes, matchHistRes]) => {
     if (resRes.status === 'fulfilled' && Array.isArray(resRes.value) && resRes.value.length > 0) {
       savedResumes = resRes.value;
       savedResumesSel.style.display = '';
@@ -154,6 +162,15 @@ export async function renderMatcher(container) {
         const preview = (r.raw_text || '').split('\n')[0].trim().slice(0, 28) || `Resume #${i + 1}`;
         return `<option value="${escapeAttr(r.id)}">${escapeHtml(formatShortDate(r.created_at))} — ${escapeHtml(preview)}</option>`;
       }).join('');
+      if (prefillJdId && !resumeId) {
+        const latestR = savedResumes[0];
+        resumeId = latestR.id;
+        resumeReady = true;
+        resumeTextEl.value = latestR.raw_text || '';
+        savedResumesSel.value = latestR.id;
+        uploadArea.classList.add('has-file');
+        uploadArea.innerHTML = '<div class="matcher-upload-icon">✅</div><div><strong>Latest resume loaded</strong></div>';
+      }
     }
     if (jdRes.status === 'fulfilled' && Array.isArray(jdRes.value) && jdRes.value.length > 0) {
       savedJds = jdRes.value;
@@ -162,6 +179,20 @@ export async function renderMatcher(container) {
         const preview = (j.raw_text || '').split('\n')[0].trim().slice(0, 28) || `JD #${i + 1}`;
         return `<option value="${escapeAttr(j.id)}">${escapeHtml(formatShortDate(j.created_at))} — ${escapeHtml(preview)}</option>`;
       }).join('');
+      if (prefillJdId) {
+        const targetJd = savedJds.find(j => j.id === prefillJdId);
+        if (targetJd) {
+          jdId = targetJd.id;
+          jdReady = true;
+          jdTextEl.value = targetJd.raw_text || '';
+          savedJdsSel.value = targetJd.id;
+        }
+      }
+    }
+    if (prefillJdId) updateMatchButton();
+
+    if (matchHistRes.status === 'fulfilled' && Array.isArray(matchHistRes.value) && matchHistRes.value.length > 0) {
+      renderMatchHistory(container, matchHistRes.value);
     }
   });
 
@@ -408,6 +439,9 @@ function renderMatchResult(container, result, resumeId, jdId, scrapedMeta, jdTex
           <button type="button" class="btn btn-primary btn-sm" id="optimize-bullets-btn">
             ✨ AI Bullet Optimizer
           </button>
+          <button type="button" class="btn btn-secondary btn-sm" id="deep-critique-btn">
+            🧠 Deep Fit Critique
+          </button>
           <button type="button" class="btn btn-secondary btn-sm" id="cover-letter-btn">
             📜 AI Cover Letter
           </button>
@@ -484,6 +518,8 @@ function renderMatchResult(container, result, resumeId, jdId, scrapedMeta, jdTex
           </ul>
         </div>
       ` : ''}
+
+      <div id="deep-critique-box" style="margin-top:var(--space-4)"></div>
     </div>
   `;
 
@@ -493,6 +529,32 @@ function renderMatchResult(container, result, resumeId, jdId, scrapedMeta, jdTex
 
   resultEl.querySelector('#optimize-bullets-btn')?.addEventListener('click', () => {
     showBulletOptimizerModal(resumeId, jdId, missing);
+  });
+
+  resultEl.querySelector('#deep-critique-btn')?.addEventListener('click', async (e) => {
+    const btn = e.currentTarget;
+    const box = resultEl.querySelector('#deep-critique-box');
+    btn.disabled = true;
+    btn.textContent = 'Analyzing...';
+    try {
+      const critique = await deepFitCritique({ resumeId, jdId });
+      box.innerHTML = `
+        <div style="background:var(--bg-input);border:1px solid var(--border-accent);border-radius:var(--radius-md);padding:var(--space-4)">
+          <div style="display:flex;justify-content:space-between;align-items:center;margin-bottom:var(--space-3);flex-wrap:wrap;gap:var(--space-2)">
+            <h4 style="margin:0">🧠 AI Recruiter Fit Critique</h4>
+            <span class="badge badge-screening">${escapeHtml(critique.fit_verdict || 'Analysis')}</span>
+          </div>
+          ${(critique.top_strengths || []).length ? `<p style="font-size:var(--text-xs);margin-bottom:var(--space-2)"><strong>Strengths:</strong> ${(critique.top_strengths || []).map(escapeHtml).join(' • ')}</p>` : ''}
+          ${(critique.must_have_gaps || []).length ? `<p style="font-size:var(--text-xs);color:var(--danger);margin-bottom:var(--space-2)"><strong>Priority Gaps:</strong> ${(critique.must_have_gaps || []).map(escapeHtml).join(' • ')}</p>` : ''}
+          ${(critique.action_plan || []).length ? `<ul style="font-size:var(--text-xs);color:var(--text-secondary);padding-left:var(--space-4);margin:0">${(critique.action_plan || []).map(a => `<li>${escapeHtml(a)}</li>`).join('')}</ul>` : ''}
+        </div>
+      `;
+    } catch (err) {
+      showToast(err.message, 'error');
+    } finally {
+      btn.disabled = false;
+      btn.textContent = '🧠 Deep Fit Critique';
+    }
   });
 
   resultEl.querySelector('#cover-letter-btn')?.addEventListener('click', () => {
@@ -506,6 +568,39 @@ function renderMatchResult(container, result, resumeId, jdId, scrapedMeta, jdTex
   resultEl.querySelector('#track-app-btn')?.addEventListener('click', () => {
     showQuickTrackModal(scrapedMeta, jdText, score);
   });
+}
+
+function renderMatchHistory(container, matches) {
+  const sec = container.querySelector('#match-history-section');
+  if (!sec || !matches || matches.length === 0) return;
+
+  sec.style.display = 'block';
+  sec.innerHTML = `
+    <div class="glass-card-static" style="padding:var(--space-5)">
+      <div style="display:flex;justify-content:space-between;align-items:center;margin-bottom:var(--space-4);flex-wrap:wrap;gap:var(--space-2)">
+        <h3 style="margin:0;font-size:var(--text-base)">🕘 Recent Match History</h3>
+        <span style="font-size:var(--text-xs);color:var(--text-tertiary)">Last ${matches.length} analyses</span>
+      </div>
+      <div style="display:grid;grid-template-columns:repeat(auto-fill, minmax(220px, 1fr));gap:var(--space-3)">
+        ${matches.slice(0, 6).map(m => {
+          const score = Number(m.match_score) || 0;
+          const color = score >= 70 ? 'var(--success)' : score >= 40 ? 'var(--warning)' : 'var(--danger)';
+          const topMissing = (m.missing_keywords || []).slice(0, 3);
+          return `
+            <div style="background:var(--bg-input);border:1px solid var(--border-subtle);border-radius:var(--radius-md);padding:var(--space-3)">
+              <div style="display:flex;justify-content:space-between;align-items:center;margin-bottom:var(--space-2)">
+                <strong style="font-size:var(--text-lg);color:${color};font-variant-numeric:tabular-nums">${score}%</strong>
+                <span style="font-size:11px;color:var(--text-tertiary)">${escapeHtml(formatShortDate(m.created_at))}</span>
+              </div>
+              <div style="font-size:11px;color:var(--text-secondary)">
+                ${topMissing.length ? `Gaps: ${topMissing.map(escapeHtml).join(', ')}` : 'Strong keyword alignment'}
+              </div>
+            </div>
+          `;
+        }).join('')}
+      </div>
+    </div>
+  `;
 }
 
 function showQuickTrackModal(scrapedMeta, jdText, score) {

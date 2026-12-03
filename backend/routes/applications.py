@@ -280,6 +280,8 @@ def create_application():
     url = _validate_http_url(body.get("url"))
     notes = _clean_opt_str(body.get("notes"), max_len=5000)
     timeline = _sanitize_timeline(body.get("timeline"))
+    jd_id = _clean_opt_str(body.get("jd_id"), max_len=64)
+    match_score = body.get("match_score")
 
     row = {
         "user_id": user_id,
@@ -299,6 +301,13 @@ def create_application():
         row["follow_up_date"] = follow_up_date
     if timeline:
         row["timeline"] = timeline
+    if jd_id:
+        row["jd_id"] = jd_id
+    if match_score is not None:
+        try:
+            row["match_score"] = round(float(match_score), 2)
+        except (TypeError, ValueError):
+            pass
 
     sb = get_supabase()
     res = _insert_with_column_fallback(sb, row)
@@ -314,7 +323,10 @@ def update_application(application_id):
     if "stage" in body and body["stage"] not in ALLOWED_STAGES:
         raise ApiError(f"'stage' must be one of {sorted(ALLOWED_STAGES)}.")
 
-    updatable_fields = {"company", "role", "stage", "deadline", "notes", "salary", "location", "url", "follow_up_date", "timeline"}
+    updatable_fields = {
+        "company", "role", "stage", "deadline", "notes", "salary",
+        "location", "url", "follow_up_date", "timeline", "jd_id", "match_score",
+    }
     updates = {}
     for k in updatable_fields:
         if k not in body:

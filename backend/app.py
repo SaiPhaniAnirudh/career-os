@@ -12,6 +12,7 @@ from routes.matching import matching_bp
 from routes.interview import interview_bp
 from routes.skill_gaps import skill_gaps_bp
 from routes.peers import peers_bp
+from routes.jobs import jobs_bp
 
 
 def create_app():
@@ -41,6 +42,7 @@ def create_app():
     app.register_blueprint(interview_bp)
     app.register_blueprint(skill_gaps_bp)
     app.register_blueprint(peers_bp)
+    app.register_blueprint(jobs_bp)
 
     @app.get("/api/health")
     def health():
