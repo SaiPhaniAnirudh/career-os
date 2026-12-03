@@ -161,7 +161,7 @@ export async function renderJobs(container) {
           <button type="button" class="btn btn-secondary btn-sm" id="jobs-retry-btn">Try Again</button>
         </div>
       `;
-      gridEl.querySelector('#jobs-retry-btn')?.addEventListener('click', () => loadFeed(true));
+      gridEl.querySelector('#jobs-retry-btn')?.addEventListener('click', () => loadFeed(false));
     }
   }
 

@@ -86,6 +86,13 @@ _STOPWORDS = {
 }
 
 
+_CICD_RE = re.compile(r"\bci\s*/\s*cd\b")
+_WORD_RE = re.compile(r"(?:\.net|[a-zA-Z][a-zA-Z0-9+.#]*)")
+_PHRASE_RE = re.compile(
+    r"(?<![a-z0-9])(" + "|".join(re.escape(p) for p in _TECH_PHRASES) + r")(?![a-z0-9])"
+)
+
+
 def normalize_token(token):
     cleaned = (token or "").strip().lower().rstrip(".,;:!?")
     return _SKILL_ALIASES.get(cleaned, cleaned)
@@ -97,8 +104,8 @@ def extract_skills(text):
         return set()
 
     lowered = text.lower()
-    normalized = re.sub(r"\bci\s*/\s*cd\b", "ci cd", lowered)
-    words = re.findall(r"(?:\.net|[a-zA-Z][a-zA-Z0-9+.#]*)", normalized)
+    normalized = _CICD_RE.sub("ci cd", lowered)
+    words = _WORD_RE.findall(normalized)
 
     tokens = set()
     for w in words:
@@ -111,10 +118,10 @@ def extract_skills(text):
         if cleaned in _SHORT_TECH_TOKENS or norm in _SHORT_TECH_TOKENS or len(norm) > 2:
             tokens.add(norm)
 
-    for phrase in _TECH_PHRASES:
-        if re.search(rf"(?<![a-z0-9]){re.escape(phrase)}(?![a-z0-9])", lowered):
-            canonical = "full stack" if phrase == "full-stack" else phrase
-            tokens.add(canonical)
+    for match in _PHRASE_RE.finditer(lowered):
+        phrase = match.group(1)
+        canonical = "full stack" if phrase == "full-stack" else phrase
+        tokens.add(canonical)
 
     return tokens
 

@@ -37,19 +37,32 @@ async function performFetch(path, options, token, timeoutMs) {
  */
 async function apiFetch(path, options = {}) {
   const timeoutMs = options.timeoutMs || 35_000;
+  const method = (options.method || 'GET').toUpperCase();
   let token = await getToken();
   if (!token) {
     throw new Error('Please sign in to continue.');
   }
 
   let res;
-  try {
-    res = await performFetch(path, options, token, timeoutMs);
-  } catch (err) {
-    if (err?.name === 'AbortError') {
-      throw new Error('Request timed out. The server may still be waking up — please try again.');
+  const maxAttempts = method === 'GET' ? 2 : 1;
+  for (let attempt = 1; attempt <= maxAttempts; attempt++) {
+    try {
+      res = await performFetch(path, options, token, timeoutMs);
+      if (attempt < maxAttempts && (res.status === 502 || res.status === 503 || res.status === 504)) {
+        await new Promise((r) => setTimeout(r, 1400));
+        continue;
+      }
+      break;
+    } catch (err) {
+      if (attempt < maxAttempts && err?.name !== 'AbortError') {
+        await new Promise((r) => setTimeout(r, 1400));
+        continue;
+      }
+      if (err?.name === 'AbortError') {
+        throw new Error('Request timed out. The server may still be waking up — please try again.');
+      }
+      throw new Error('Network error: Unable to reach the server. The backend may be waking from cold start. Please try again in a few seconds.');
     }
-    throw new Error('Network error: Unable to reach the server. The backend may be waking from cold start. Please try again in a few seconds.');
   }
 
   // On 401, attempt one token refresh and retry without forcing a redirect loop
@@ -220,7 +233,7 @@ export function listLiveJobs({
   if (limit) params.set('limit', String(limit));
   if (resumeId) params.set('resume_id', resumeId);
   if (refresh) params.set('refresh', '1');
-  return apiFetch(`/jobs?${params.toString()}`, { timeoutMs: 30_000 });
+  return apiFetch(`/jobs?${params.toString()}`, { timeoutMs: 45_000 });
 }
 
 export function lookupCompanyBoard({ provider = 'greenhouse', slug }) {

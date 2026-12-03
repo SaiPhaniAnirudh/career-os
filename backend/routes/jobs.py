@@ -1,11 +1,10 @@
-from concurrent.futures import ThreadPoolExecutor, as_completed
+from concurrent.futures import ThreadPoolExecutor, TimeoutError as FuturesTimeoutError, as_completed
 import html
 import re
 import time
 from threading import Lock
 
 import requests
-from bs4 import BeautifulSoup
 from flask import Blueprint, jsonify, request, g
 
 from services.auth import require_auth
@@ -16,16 +15,25 @@ from services.supabase_client import get_supabase
 
 jobs_bp = Blueprint("jobs", __name__, url_prefix="/api/jobs")
 
-_CACHE_TTL_SECONDS = 600  # 10 minutes
+_CACHE_TTL_SECONDS = 900  # 15 minutes
 _CACHE_LOCK = Lock()
+_COLLECT_LOCK = Lock()
 _FEED_CACHE = {}
+
+_TAG_BREAK_RE = re.compile(r"<(?:br|/p|/div|/li|/h[1-6]|tr)[^>]*>", re.IGNORECASE)
+_TAG_STRIP_RE = re.compile(r"<[^>]+>")
+_MULTI_NL_RE = re.compile(r"\n{3,}")
+_MULTI_SPACE_RE = re.compile(r"[ \t]{2,}")
 
 _GREENHOUSE_BOARDS = [
     ("Stripe", "stripe"),
     ("Databricks", "databricks"),
     ("Razorpay", "razorpaysoftwareprivatelimited"),
+    ("Zscaler", "zscaler"),
     ("MongoDB", "mongodb"),
     ("Rubrik", "rubrik"),
+    ("Fivetran", "fivetran"),
+    ("Glean", "gleanwork"),
     ("GitLab", "gitlab"),
     ("Twilio", "twilio"),
     ("Coinbase", "coinbase"),
@@ -37,7 +45,6 @@ _GREENHOUSE_BOARDS = [
 _ASHBY_BOARDS = [
     ("Supabase", "supabase"),
     ("Notion", "notion"),
-    ("OpenAI", "openai"),
     ("Linear", "linear"),
 ]
 
@@ -61,9 +68,11 @@ def _strip_html(raw_html, max_chars=2400):
     if not raw_html:
         return ""
     unescaped = html.unescape(str(raw_html))
-    soup = BeautifulSoup(unescaped, "html.parser")
-    text = soup.get_text(separator="\n", strip=True)
-    text = re.sub(r"\n{3,}", "\n\n", text)
+    text = _TAG_BREAK_RE.sub("\n", unescaped)
+    text = _TAG_STRIP_RE.sub(" ", text)
+    text = _MULTI_SPACE_RE.sub(" ", text)
+    text = "\n".join(line.strip() for line in text.splitlines() if line.strip())
+    text = _MULTI_NL_RE.sub("\n\n", text)
     return text[:max_chars]
 
 
@@ -137,7 +146,7 @@ def _normalize_job(
         "posted_at": str(posted_at or ""),
         "apply_url": str(apply_url).strip(),
         "snippet": snippet,
-        "description_text": (description_text or "")[:6000],
+        "description_text": (description_text or "")[:1800],
         "has_full_jd": len((description_text or "").strip()) >= 120,
         "skills": extracted[:35],
     }
@@ -147,11 +156,23 @@ def _fetch_greenhouse_board(company_name, slug, include_content=False):
     url = f"https://boards-api.greenhouse.io/v1/boards/{slug}/jobs"
     if include_content:
         url += "?content=true"
-    resp = requests.get(url, timeout=8, headers={"User-Agent": "CareerOS/1.0"})
+    resp = requests.get(url, timeout=6, headers={"User-Agent": "CareerOS/1.0"})
     resp.raise_for_status()
     data = resp.json()
+    raw_items = data.get("jobs") or []
+    # Prioritize India, Hyderabad, and internship/new-grad roles before capping at 80
+    def _gh_priority(item):
+        loc_l = ((item.get("location") or {}).get("name") or "").lower()
+        title_l = (item.get("title") or "").lower()
+        return (
+            1 if "hyderabad" in loc_l else 0,
+            1 if any(t in loc_l for t in _INDIA_TERMS) else 0,
+            1 if ("intern" in title_l or "new grad" in title_l or "university" in title_l) else 0,
+        )
+
+    prioritized = sorted(raw_items, key=_gh_priority, reverse=True)[:80]
     jobs = []
-    for item in (data.get("jobs") or [])[:150]:
+    for item in prioritized:
         loc = (item.get("location") or {}).get("name") or ""
         depts = ", ".join(d.get("name", "") for d in (item.get("departments") or []) if d.get("name"))
         desc = _strip_html(item.get("content")) if include_content and item.get("content") else ""
@@ -174,14 +195,27 @@ def _fetch_greenhouse_board(company_name, slug, include_content=False):
 
 def _fetch_ashby_board(company_name, slug):
     url = f"https://api.ashbyhq.com/posting-api/job-board/{slug}"
-    resp = requests.get(url, timeout=8, headers={"User-Agent": "CareerOS/1.0"})
+    resp = requests.get(url, timeout=6, headers={"User-Agent": "CareerOS/1.0"})
     resp.raise_for_status()
     data = resp.json()
+    raw_items = data.get("jobs") or []
+    # Prioritize India, Hyderabad, and internship/new-grad roles before capping at 80
+    def _gh_priority(item):
+        loc_l = ((item.get("location") or {}).get("name") or "").lower()
+        title_l = (item.get("title") or "").lower()
+        return (
+            1 if "hyderabad" in loc_l else 0,
+            1 if any(t in loc_l for t in _INDIA_TERMS) else 0,
+            1 if ("intern" in title_l or "new grad" in title_l or "university" in title_l) else 0,
+        )
+
+    prioritized = sorted(raw_items, key=_gh_priority, reverse=True)[:80]
     jobs = []
-    for item in (data.get("jobs") or [])[:120]:
+    for item in prioritized:
         if item.get("isListed") is False:
             continue
-        desc = item.get("descriptionPlain") or _strip_html(item.get("descriptionHtml"))
+        raw_desc = item.get("descriptionPlain") or ""
+        desc = raw_desc[:2400] if raw_desc else _strip_html(item.get("descriptionHtml"), max_chars=2400)
         job = _normalize_job(
             external_id=item.get("id"),
             title=item.get("title"),
@@ -202,14 +236,15 @@ def _fetch_ashby_board(company_name, slug):
 
 def _fetch_lever_board(company_name, slug):
     url = f"https://api.lever.co/v0/postings/{slug}?mode=json"
-    resp = requests.get(url, timeout=8, headers={"User-Agent": "CareerOS/1.0"})
+    resp = requests.get(url, timeout=6, headers={"User-Agent": "CareerOS/1.0"})
     resp.raise_for_status()
     data = resp.json()
     jobs = []
-    for item in (data if isinstance(data, list) else [])[:120]:
+    for item in (data if isinstance(data, list) else [])[:80]:
         cats = item.get("categories") or {}
         loc = cats.get("location") or ", ".join(cats.get("allLocations") or [])
-        desc = item.get("descriptionPlain") or _strip_html(item.get("description"))
+        raw_desc = item.get("descriptionPlain") or ""
+        desc = raw_desc[:2400] if raw_desc else _strip_html(item.get("description"), max_chars=2400)
         job = _normalize_job(
             external_id=item.get("id"),
             title=item.get("text"),
@@ -320,50 +355,79 @@ def _fetch_arbeitnow():
 def _collect_all_jobs(force_refresh=False):
     cache_key = "all_jobs"
     now = time.monotonic()
-    if not force_refresh:
-        with _CACHE_LOCK:
-            cached = _FEED_CACHE.get(cache_key)
-            if cached and (now - cached["ts"]) < _CACHE_TTL_SECONDS:
+    stale_fallback = None
+    with _CACHE_LOCK:
+        cached = _FEED_CACHE.get(cache_key)
+        if cached:
+            stale_fallback = cached
+            if not force_refresh and (now - cached["ts"]) < _CACHE_TTL_SECONDS:
                 return cached["jobs"], cached["sources"]
 
-    tasks = []
-    for name, slug in _GREENHOUSE_BOARDS:
-        tasks.append((f"Greenhouse:{name}", lambda n=name, s=slug: _fetch_greenhouse_board(n, s, include_content=False)))
-    for name, slug in _ASHBY_BOARDS:
-        tasks.append((f"Ashby:{name}", lambda n=name, s=slug: _fetch_ashby_board(n, s)))
-    for name, slug in _LEVER_BOARDS:
-        tasks.append((f"Lever:{name}", lambda n=name, s=slug: _fetch_lever_board(n, s)))
-    tasks.append(("Remotive", _fetch_remotive))
-    tasks.append(("Himalayas", _fetch_himalayas))
-    tasks.append(("Arbeitnow", _fetch_arbeitnow))
+    # Single-flight lock prevents Dashboard + Jobs from triggering duplicate scrapes concurrently
+    with _COLLECT_LOCK:
+        now = time.monotonic()
+        with _CACHE_LOCK:
+            cached = _FEED_CACHE.get(cache_key)
+            if cached and not force_refresh and (now - cached["ts"]) < _CACHE_TTL_SECONDS:
+                return cached["jobs"], cached["sources"]
 
-    all_jobs = []
-    active_sources = []
-    with ThreadPoolExecutor(max_workers=8) as pool:
-        future_map = {pool.submit(fn): label for label, fn in tasks}
-        for future in as_completed(future_map, timeout=14):
-            label = future_map[future]
+        tasks = []
+        for name, slug in _GREENHOUSE_BOARDS:
+            tasks.append((f"Greenhouse:{name}", lambda n=name, s=slug: _fetch_greenhouse_board(n, s, include_content=False)))
+        for name, slug in _ASHBY_BOARDS:
+            tasks.append((f"Ashby:{name}", lambda n=name, s=slug: _fetch_ashby_board(n, s)))
+        for name, slug in _LEVER_BOARDS:
+            tasks.append((f"Lever:{name}", lambda n=name, s=slug: _fetch_lever_board(n, s)))
+        tasks.append(("Remotive", _fetch_remotive))
+        tasks.append(("Himalayas", _fetch_himalayas))
+        tasks.append(("Arbeitnow", _fetch_arbeitnow))
+
+        all_jobs = []
+        active_sources = []
+        pool = ThreadPoolExecutor(max_workers=6)
+        try:
+            future_map = {pool.submit(fn): label for label, fn in tasks}
             try:
-                res = future.result()
-                if res:
-                    all_jobs.extend(res)
-                    active_sources.append(label)
-            except Exception:
+                for future in as_completed(future_map, timeout=11):
+                    label = future_map[future]
+                    try:
+                        res = future.result()
+                        if res:
+                            all_jobs.extend(res)
+                            active_sources.append(label)
+                    except Exception:
+                        continue
+            except FuturesTimeoutError:
+                # Harvest whatever feeds already finished within the budget
+                for future, label in future_map.items():
+                    if future.done() and not future.cancelled() and label not in active_sources:
+                        try:
+                            res = future.result()
+                            if res:
+                                all_jobs.extend(res)
+                                active_sources.append(label)
+                        except Exception:
+                            pass
+        finally:
+            pool.shutdown(wait=False, cancel_futures=True)
+
+        # Deduplicate by apply_url
+        seen = set()
+        unique_jobs = []
+        for j in all_jobs:
+            if j["apply_url"] in seen:
                 continue
+            seen.add(j["apply_url"])
+            unique_jobs.append(j)
 
-    # Deduplicate by apply_url
-    seen = set()
-    unique_jobs = []
-    for j in all_jobs:
-        if j["apply_url"] in seen:
-            continue
-        seen.add(j["apply_url"])
-        unique_jobs.append(j)
+        if not unique_jobs and stale_fallback:
+            return stale_fallback["jobs"], stale_fallback["sources"]
 
-    with _CACHE_LOCK:
-        _FEED_CACHE[cache_key] = {"ts": time.monotonic(), "jobs": unique_jobs, "sources": sorted(active_sources)}
+        sorted_sources = sorted(active_sources)
+        with _CACHE_LOCK:
+            _FEED_CACHE[cache_key] = {"ts": time.monotonic(), "jobs": unique_jobs, "sources": sorted_sources}
 
-    return unique_jobs, sorted(active_sources)
+        return unique_jobs, sorted_sources
 
 
 def _get_user_skill_context(user_id, resume_id=None):
