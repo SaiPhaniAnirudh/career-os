@@ -569,6 +569,16 @@ def list_live_jobs():
     })
 
 
+def _extract_board_slug(raw_slug):
+    """Allows either a plain board slug ('stripe') or a full ATS career URL."""
+    val = (raw_slug or "").strip()
+    if val.startswith("http://") or val.startswith("https://"):
+        from urllib.parse import urlparse
+        path_parts = [p for p in urlparse(val).path.split("/") if p]
+        val = path_parts[0] if path_parts else ""
+    return val.strip().lower()
+
+
 @jobs_bp.get("/company")
 @require_auth
 @rate_limit(max_requests=30, window_seconds=60, scope="jobs_company")
@@ -576,12 +586,12 @@ def lookup_company_board():
     """Fetches real live openings directly from any company's Greenhouse, Lever, or Ashby board."""
     user_id = g.user_id
     provider = (request.args.get("provider") or "greenhouse").strip().lower()
-    slug = (request.args.get("slug") or "").strip().lower()
+    slug = _extract_board_slug(request.args.get("slug"))
 
     if provider not in {"greenhouse", "lever", "ashby"}:
         raise ApiError("'provider' must be 'greenhouse', 'lever', or 'ashby'.")
-    if not slug or not re.match(r"^[a-z0-9-]+$", slug):
-        raise ApiError("Company board slug must contain only lowercase letters, numbers, and hyphens (e.g. 'stripe', 'razorpaysoftwareprivatelimited', 'supabase').")
+    if not slug or not re.match(r"^[a-z0-9._-]+$", slug):
+        raise ApiError("Company board slug must contain only lowercase letters, numbers, hyphens, underscores, or dots (e.g. 'stripe', 'razorpaysoftwareprivatelimited', 'supabase').")
 
     cache_key = f"company:{provider}:{slug}"
     now = time.monotonic()

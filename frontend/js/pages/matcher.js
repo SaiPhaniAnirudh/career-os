@@ -242,6 +242,23 @@ export async function renderMatcher(container) {
     if (fileInput.files[0]) handleFileUpload(fileInput.files[0]);
   });
 
+  function syncSavedSelect(selectEl, list, item, fallbackPrefix) {
+    if (!item?.id) return;
+    const filtered = list.filter(x => x.id !== item.id);
+    filtered.unshift(item);
+    list.length = 0;
+    list.push(...filtered);
+    if (selectEl) {
+      selectEl.style.display = '';
+      const isResume = fallbackPrefix === 'Resume';
+      selectEl.innerHTML = `<option value="">Load saved ${isResume ? 'resume' : 'JD'}...</option>` + list.map((entry, i) => {
+        const preview = (entry.raw_text || '').split('\n')[0].trim().slice(0, 28) || `${fallbackPrefix} #${i + 1}`;
+        return `<option value="${escapeAttr(entry.id)}">${escapeHtml(formatShortDate(entry.created_at))} — ${escapeHtml(preview)}</option>`;
+      }).join('');
+      selectEl.value = item.id;
+    }
+  }
+
   container.querySelector('#resume-text-btn').addEventListener('click', async () => {
     const text = resumeTextEl.value.trim();
     if (!text) {
@@ -252,6 +269,7 @@ export async function renderMatcher(container) {
       const res = await uploadResumeText(text);
       resumeId = res.id;
       resumeReady = true;
+      syncSavedSelect(savedResumesSel, savedResumes, res, 'Resume');
       uploadArea.classList.add('has-file');
       uploadArea.innerHTML = `
         <div class="matcher-upload-icon">✅</div>
@@ -301,6 +319,7 @@ export async function renderMatcher(container) {
       jdId = res.id;
       jdReady = true;
       scrapedMeta = { title: '', url: '' };
+      syncSavedSelect(savedJdsSel, savedJds, res, 'JD');
       updateMatchButton();
       showToast('Job description saved', 'success');
     } catch (err) {
@@ -321,6 +340,7 @@ export async function renderMatcher(container) {
       jdId = res.id;
       jdReady = true;
       scrapedMeta = { title: res.title || '', url: res.source_url || url };
+      syncSavedSelect(savedJdsSel, savedJds, res, 'JD');
       updateMatchButton();
       scrapeStatus.style.display = 'block';
       scrapeStatus.innerHTML = `
@@ -374,6 +394,7 @@ export async function renderMatcher(container) {
       resumeId = res.id;
       resumeReady = true;
       if (res.raw_text) resumeTextEl.value = res.raw_text;
+      syncSavedSelect(savedResumesSel, savedResumes, res, 'Resume');
       uploadArea.classList.add('has-file');
       uploadArea.innerHTML = `
         <div class="matcher-upload-icon">✅</div>
@@ -566,7 +587,7 @@ function renderMatchResult(container, result, resumeId, jdId, scrapedMeta, jdTex
   });
 
   resultEl.querySelector('#track-app-btn')?.addEventListener('click', () => {
-    showQuickTrackModal(scrapedMeta, jdText, score);
+    showQuickTrackModal(scrapedMeta, jdText, score, jdId);
   });
 }
 
@@ -603,7 +624,7 @@ function renderMatchHistory(container, matches) {
   `;
 }
 
-function showQuickTrackModal(scrapedMeta, jdText, score) {
+function showQuickTrackModal(scrapedMeta, jdText, score, jdId = null) {
   let guessedRole = '';
   let guessedCompany = '';
   if (scrapedMeta?.title) {
@@ -649,7 +670,7 @@ function showQuickTrackModal(scrapedMeta, jdText, score) {
       }
 
       try {
-        await createApplication({ company, role, url: url || null, notes: notes || null, stage: 'applied' });
+        await createApplication({ company, role, url: url || null, notes: notes || null, stage: 'applied', jd_id: jdId || null, match_score: score ?? null });
         showToast(`Saved ${company} — ${role} to Applications!`, 'success');
         close();
       } catch (err) {

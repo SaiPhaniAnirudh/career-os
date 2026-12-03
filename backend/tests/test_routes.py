@@ -918,7 +918,53 @@ def test_live_jobs_feed_filtering_and_company_lookup():
         assert r_prep.status_code == 201, r_prep.get_json()
         assert r_prep.get_json()["jd"]["id"] == "jd-new"
 
+        # Full career board URL passed in slug parameter should cleanly extract 'stripe'
+        r_url_slug = client.get("/api/jobs/company?provider=greenhouse&slug=https://boards.greenhouse.io/stripe", headers=headers)
+        assert r_url_slug.status_code == 200, r_url_slug.get_json()
+
     print("test_live_jobs_feed_filtering_and_company_lookup PASSED")
+
+
+def test_ats_url_scrape_supports_react_spas():
+    import app as app_module
+
+    with patch("routes.matching.get_supabase") as mock_sb, \
+         patch("services.auth.get_supabase") as mock_auth_sb, \
+         patch("routes.matching.socket.getaddrinfo") as mock_dns, \
+         patch("routes.matching.requests.get") as mock_http_get:
+
+        _mock_auth_user(mock_auth_sb, user_id="u1")
+        mock_dns.return_value = [(2, 1, 6, "", ("93.184.216.34", 443))]
+
+        mock_resp = MagicMock()
+        mock_resp.status_code = 200
+        mock_resp.json.return_value = {
+            "jobs": [
+                {
+                    "id": "job-abc-123",
+                    "title": "Software Engineer - Distributed Systems",
+                    "descriptionPlain": "We build distributed systems using Python, PostgreSQL, React, and Kubernetes across cloud regions.",
+                }
+            ]
+        }
+        mock_http_get.return_value = mock_resp
+        mock_sb.return_value.table.return_value = make_chainable_table([{"id": "jd-ashby-1"}])
+
+        client = app_module.app.test_client()
+        headers = {"Authorization": "Bearer faketoken"}
+        r = client.post(
+            "/api/jd/scrape",
+            json={"url": "https://jobs.ashbyhq.com/supabase/job-abc-123"},
+            headers=headers,
+        )
+        assert r.status_code == 201, r.get_json()
+        body = r.get_json()
+        assert body["title"] == "Software Engineer - Distributed Systems"
+        insert_args = mock_sb.return_value.table.return_value.insert.call_args[0][0]
+        assert "postgresql" in insert_args["parsed_requirements"]
+        assert "kubernetes" in insert_args["parsed_requirements"]
+
+    print("test_ats_url_scrape_supports_react_spas PASSED")
 
 
 if __name__ == "__main__":
@@ -943,4 +989,5 @@ if __name__ == "__main__":
     test_rate_limiter_enforced()
     test_interview_structured_feedback_parsing()
     test_live_jobs_feed_filtering_and_company_lookup()
+    test_ats_url_scrape_supports_react_spas()
     print("ALL TESTS PASSED")

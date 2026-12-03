@@ -151,6 +151,10 @@ export function renderSidebar() {
       const sb = document.getElementById('sidebar');
       if (sb) updateActiveLink(sb);
     });
+    store.subscribe('apiStatus', (status) => {
+      const sb = document.getElementById('sidebar');
+      if (sb) applyApiStatusPill(sb, status);
+    });
     hashListenerBound = true;
   }
 }

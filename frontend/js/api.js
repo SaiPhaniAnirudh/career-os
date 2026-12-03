@@ -1,5 +1,6 @@
 // ─── Career OS: API Client ───
 import { getToken, supabase } from './auth.js';
+import { store } from './state.js';
 
 // VITE_API_BASE lets prod builds point at the deployed backend without a
 // code change — set it in a .env file (Vite convention) or your host's
@@ -61,6 +62,7 @@ async function apiFetch(path, options = {}) {
       if (err?.name === 'AbortError') {
         throw new Error('Request timed out. The server may still be waking up — please try again.');
       }
+      store.set('apiStatus', { state: 'offline', label: 'Server Sleeping / Offline' });
       throw new Error('Network error: Unable to reach the server. The backend may be waking from cold start. Please try again in a few seconds.');
     }
   }
@@ -97,6 +99,7 @@ async function apiFetch(path, options = {}) {
     throw new Error(data.error || `Request failed (${res.status})`);
   }
 
+  store.set('apiStatus', { state: 'online', label: 'API Online' });
   return data;
 }
 

@@ -689,6 +689,7 @@ export function openPracticeRoomModal(peer = null, initialRoomId = null) {
   let currentRole = 'interviewer';
   let localStream = null;
   let pc = null;
+  let pendingCandidates = [];
   let isMuted = false;
   let isVideoOff = false;
   let timerSeconds = 45 * 60;
@@ -1041,6 +1042,9 @@ export function openPracticeRoomModal(peer = null, initialRoomId = null) {
         if (offerCollision && !polite) return;
 
         await pc.setRemoteDescription(new RTCSessionDescription(data.offer));
+        while (pendingCandidates.length > 0) {
+          await pc.addIceCandidate(new RTCIceCandidate(pendingCandidates.shift())).catch(() => {});
+        }
         const answer = await pc.createAnswer();
         await pc.setLocalDescription(answer);
         broadcastSignal({ type: 'answer', answer: pc.localDescription });
@@ -1053,6 +1057,9 @@ export function openPracticeRoomModal(peer = null, initialRoomId = null) {
       try {
         if (pc.signalingState === 'have-local-offer') {
           await pc.setRemoteDescription(new RTCSessionDescription(data.answer));
+          while (pendingCandidates.length > 0) {
+            await pc.addIceCandidate(new RTCIceCandidate(pendingCandidates.shift())).catch(() => {});
+          }
           const remoteStatus = bodyEl.querySelector('#remote-peer-status');
           if (remoteStatus) remoteStatus.textContent = 'Peer Connected 🟢';
         }
@@ -1061,7 +1068,11 @@ export function openPracticeRoomModal(peer = null, initialRoomId = null) {
       }
     } else if (data.type === 'candidate' && pc) {
       try {
-        await pc.addIceCandidate(new RTCIceCandidate(data.candidate));
+        if (pc.remoteDescription) {
+          await pc.addIceCandidate(new RTCIceCandidate(data.candidate));
+        } else {
+          pendingCandidates.push(data.candidate);
+        }
       } catch (err) {
         console.warn('Add ice candidate error:', err);
       }

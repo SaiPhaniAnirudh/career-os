@@ -1,4 +1,5 @@
 import logging
+from threading import local
 import requests
 
 from config import Config
@@ -6,9 +7,17 @@ from services.errors import ApiError
 
 logger = logging.getLogger(__name__)
 
-_TIMEOUT_SECONDS = 30
+_TIMEOUT = (5, 18)  # 5s connect, 18s read so 2-model fallback stays within 45s client budget
 _GROQ_URL = "https://api.groq.com/openai/v1/chat/completions"
-_SESSION = requests.Session()
+_THREAD_LOCAL = local()
+
+
+def _get_session():
+    sess = getattr(_THREAD_LOCAL, "session", None)
+    if sess is None:
+        sess = requests.Session()
+        _THREAD_LOCAL.session = sess
+    return sess
 
 
 def generate(prompt, system=None, *, temperature=0.7, max_tokens=1024, json_mode=False):
@@ -53,11 +62,12 @@ def generate(prompt, system=None, *, temperature=0.7, max_tokens=1024, json_mode
             payload["response_format"] = {"type": "json_object"}
 
         try:
-            resp = _SESSION.post(
+            sess = _get_session()
+            resp = sess.post(
                 _GROQ_URL,
                 json=payload,
                 headers=headers,
-                timeout=_TIMEOUT_SECONDS,
+                timeout=_TIMEOUT,
             )
             if resp.status_code == 200:
                 data = resp.json()
@@ -70,11 +80,11 @@ def generate(prompt, system=None, *, temperature=0.7, max_tokens=1024, json_mode
             # Retry without json_mode if the model rejects response_format
             if json_mode and resp.status_code == 400 and "response_format" in resp.text.lower():
                 payload.pop("response_format", None)
-                retry_resp = _SESSION.post(
+                retry_resp = sess.post(
                     _GROQ_URL,
                     json=payload,
                     headers=headers,
-                    timeout=_TIMEOUT_SECONDS,
+                    timeout=_TIMEOUT,
                 )
                 if retry_resp.status_code == 200:
                     data = retry_resp.json()

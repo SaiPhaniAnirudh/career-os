@@ -1,5 +1,5 @@
 // ─── Career OS: Progressive Web App Service Worker ───
-const CACHE_NAME = 'career-os-v2';
+const CACHE_NAME = 'career-os-v3';
 
 const STATIC_PRECACHE = [
   '/',

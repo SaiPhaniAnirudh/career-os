@@ -16,7 +16,7 @@ from services.errors import ApiError
 from services.auth import require_auth
 from services.llm_client import generate
 from services.rate_limit import rate_limit
-from services.skill_matcher import extract_skills, score_skill_overlap
+from services.skill_matcher import extract_skills, normalize_token, score_skill_overlap
 
 matching_bp = Blueprint("matching", __name__, url_prefix="/api")
 
@@ -414,6 +414,68 @@ Return ONLY valid JSON:
     }), 200
 
 
+def _try_scrape_ats_api(url):
+    """Extracts structured JD text cleanly from Greenhouse, Lever, or Ashby SPA URLs."""
+    parsed = urlparse(url)
+    host = (parsed.hostname or "").lower()
+    parts = [p for p in parsed.path.split("/") if p]
+
+    try:
+        # Greenhouse: boards.greenhouse.io/{slug}/jobs/{id} or job-boards.greenhouse.io/{slug}/jobs/{id}
+        if ("greenhouse.io" in host) and len(parts) >= 3 and parts[1] == "jobs":
+            slug, job_id = parts[0], parts[2]
+            if re.match(r"^[a-zA-Z0-9._-]+$", slug) and re.match(r"^[a-zA-Z0-9_-]+$", job_id):
+                api_url = f"https://boards-api.greenhouse.io/v1/boards/{slug}/jobs/{job_id}"
+                r = requests.get(api_url, timeout=8, headers={"User-Agent": "CareerOS/1.0"})
+                if r.status_code == 200:
+                    data = r.json()
+                    title = (data.get("title") or "").strip()
+                    loc = ((data.get("location") or {}).get("name") or "").strip()
+                    soup = BeautifulSoup(data.get("content") or "", "html.parser")
+                    body = re.sub(r"\n{3,}", "\n\n", soup.get_text(separator="\n", strip=True))
+                    text = "\n\n".join(p for p in [f"{title} ({loc})".strip(" ()"), body] if p).strip()
+                    if len(text) >= 40:
+                        return text[:_MAX_TEXT_CHARS], title, url
+
+        # Lever: jobs.lever.co/{slug}/{id}
+        if host == "jobs.lever.co" and len(parts) >= 2:
+            slug, job_id = parts[0], parts[1]
+            if re.match(r"^[a-zA-Z0-9._-]+$", slug) and re.match(r"^[a-zA-Z0-9_-]+$", job_id):
+                api_url = f"https://api.lever.co/v0/postings/{slug}/{job_id}"
+                r = requests.get(api_url, timeout=8, headers={"User-Agent": "CareerOS/1.0"})
+                if r.status_code == 200:
+                    data = r.json()
+                    title = (data.get("text") or "").strip()
+                    desc = (data.get("descriptionPlain") or "").strip()
+                    lists_text = "\n\n".join(
+                        f"{l.get('text', '')}:\n" + re.sub(r"<[^>]+>", "\n", l.get("content") or "")
+                        for l in (data.get("lists") or [])
+                    ).strip()
+                    text = "\n\n".join(p for p in [title, desc, lists_text] if p).strip()
+                    if len(text) >= 40:
+                        return text[:_MAX_TEXT_CHARS], title, url
+
+        # Ashby: jobs.ashbyhq.com/{slug}/{id} (React SPA where HTML scraping yields 0 text)
+        if host == "jobs.ashbyhq.com" and len(parts) >= 2:
+            slug, job_id = parts[0], parts[1]
+            if re.match(r"^[a-zA-Z0-9._-]+$", slug) and re.match(r"^[a-zA-Z0-9_-]+$", job_id):
+                api_url = f"https://api.ashbyhq.com/posting-api/job-board/{slug}"
+                r = requests.get(api_url, timeout=8, headers={"User-Agent": "CareerOS/1.0"})
+                if r.status_code == 200:
+                    for item in (r.json().get("jobs") or []):
+                        if str(item.get("id")) == job_id:
+                            title = (item.get("title") or "").strip()
+                            desc = (item.get("descriptionPlain") or "").strip()
+                            if not desc and item.get("descriptionHtml"):
+                                desc = BeautifulSoup(item["descriptionHtml"], "html.parser").get_text(separator="\n", strip=True)
+                            text = "\n\n".join(p for p in [title, desc] if p).strip()
+                            if len(text) >= 40:
+                                return text[:_MAX_TEXT_CHARS], title, url
+    except Exception:
+        pass
+    return None
+
+
 @matching_bp.post("/jd/scrape")
 @require_auth
 @rate_limit(max_requests=25, window_seconds=60, scope="jd_scrape")
@@ -425,34 +487,39 @@ def scrape_jd():
     if not url:
         raise ApiError("'url' is required.")
 
-    html_text, final_url = _fetch_safe_html(url)
-    soup = BeautifulSoup(html_text, "html.parser")
-
-    for el in soup(["script", "style", "noscript", "nav", "header", "footer", "svg"]):
-        el.decompose()
-
-    page_title = soup.title.string.strip() if soup.title and soup.title.string else ""
-
-    candidates = soup.find_all(
-        lambda tag: tag.name in ["article", "main", "div", "section"]
-        and any(
-            kw in " ".join(tag.get("class", [])).lower()
-            or kw in (tag.get("id") or "").lower()
-            for kw in ["job", "description", "posting", "details", "content", "role"]
-        )
-    )
-
-    if candidates:
-        best_candidate = max(candidates, key=lambda c: len(c.get_text()))
-        raw_text = best_candidate.get_text(separator="\n", strip=True)
+    _validate_public_url(url)
+    ats_res = _try_scrape_ats_api(url)
+    if ats_res:
+        raw_text, page_title, final_url = ats_res
     else:
-        body_el = soup.find("body") or soup
-        raw_text = body_el.get_text(separator="\n", strip=True)
+        html_text, final_url = _fetch_safe_html(url)
+        soup = BeautifulSoup(html_text, "html.parser")
 
-    raw_text = re.sub(r"\n{3,}", "\n\n", raw_text).strip()[:_MAX_TEXT_CHARS]
+        for el in soup(["script", "style", "noscript", "nav", "header", "footer", "svg"]):
+            el.decompose()
 
-    if len(raw_text) < 40:
-        raise ApiError("Unable to extract sufficient job description text from this URL. Please paste the job description directly.")
+        page_title = soup.title.string.strip() if soup.title and soup.title.string else ""
+
+        candidates = soup.find_all(
+            lambda tag: tag.name in ["article", "main", "div", "section"]
+            and any(
+                kw in " ".join(tag.get("class", [])).lower()
+                or kw in (tag.get("id") or "").lower()
+                for kw in ["job", "description", "posting", "details", "content", "role"]
+            )
+        )
+
+        if candidates:
+            best_candidate = max(candidates, key=lambda c: len(c.get_text()))
+            raw_text = best_candidate.get_text(separator="\n", strip=True)
+        else:
+            body_el = soup.find("body") or soup
+            raw_text = body_el.get_text(separator="\n", strip=True)
+
+        raw_text = re.sub(r"\n{3,}", "\n\n", raw_text).strip()[:_MAX_TEXT_CHARS]
+
+        if len(raw_text) < 40:
+            raise ApiError("Unable to extract sufficient job description text from this URL. Please paste the job description directly.")
 
     parsed_requirements = sorted(_tokenize(raw_text))
 
@@ -640,8 +707,10 @@ def build_ats_resume():
         or (email_match.group(0) if email_match else getattr(g, "user_email", "") or "Add email • LinkedIn • GitHub")
     )
 
-    matched_skills = sorted(set(resume_skills or _tokenize(raw_resume_text)) & set(jd_reqs))
-    core_skills = matched_skills[:10] + [s for s in (resume_skills or []) if s not in matched_skills][:8]
+    norm_resume = {normalize_token(s) for s in (resume_skills or []) if normalize_token(s)} or _tokenize(raw_resume_text)
+    norm_jd = {normalize_token(s) for s in (jd_reqs or []) if normalize_token(s)}
+    matched_skills = sorted(norm_resume & norm_jd)
+    core_skills = matched_skills[:10] + [s for s in sorted(norm_resume) if s not in matched_skills][:8]
     bullets = _extract_bullets_from_text(raw_resume_text, limit=8)
 
     fallback_doc = {
