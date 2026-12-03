@@ -8,16 +8,44 @@ const SUPABASE_KEY = import.meta.env.VITE_SUPABASE_ANON_KEY || 'eyJhbGciOiJIUzI1
 
 export const supabase = createClient(SUPABASE_URL, SUPABASE_KEY);
 
-/** Get the current session's access token for API calls. */
+/**
+ * Get the current session's access token for API calls.
+ * Proactively refreshes ONLY when an active session exists and is within
+ * 60 seconds of expiry (avoids calling refreshSession when logged out).
+ */
 export async function getToken() {
   const { data } = await supabase.auth.getSession();
-  return data?.session?.access_token ?? null;
+  let session = data?.session;
+  if (!session) return null;
+
+  const expiresAtMs = session.expires_at ? session.expires_at * 1000 : null;
+  if (expiresAtMs && expiresAtMs <= Date.now() + 60_000) {
+    try {
+      const refreshed = await supabase.auth.refreshSession();
+      if (refreshed?.data?.session) {
+        session = refreshed.data.session;
+      }
+    } catch {
+      // Fall back to existing session token; apiFetch handles 401 cleanly
+    }
+  }
+  return session?.access_token ?? null;
 }
 
 /** Get the current user object, or null. */
 export async function getUser() {
   const { data } = await supabase.auth.getUser();
   return data?.user ?? null;
+}
+
+/** Derive a friendly display name from a Supabase user object. */
+export function getUserDisplayName(user) {
+  if (!user) return 'there';
+  const meta = user.user_metadata || {};
+  if (meta.full_name) return meta.full_name;
+  if (meta.name) return meta.name;
+  if (user.email) return user.email.split('@')[0];
+  return 'there';
 }
 
 /** Sign up with email + password. Returns { user, session, error }. */

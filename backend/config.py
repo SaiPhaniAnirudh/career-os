@@ -11,6 +11,7 @@ class Config:
     GROQ_API_KEY = os.environ.get("GROQ_API_KEY", "").strip()
     GROQ_MODEL = os.environ.get("GROQ_MODEL", "openai/gpt-oss-120b").strip()
     FLASK_ENV = os.environ.get("FLASK_ENV", "development").strip()
+    MAX_UPLOAD_BYTES = int(os.environ.get("MAX_UPLOAD_BYTES", 5 * 1024 * 1024))
 
     @classmethod
     def validate(cls):

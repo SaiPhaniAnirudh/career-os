@@ -1,21 +1,23 @@
 // ─── Career OS: PWA Install & Android APK Download Component ───
 import { showModal } from './modal.js';
 import { showToast } from './toast.js';
+import { escapeHtml } from '../utils/sanitize.js';
 
 export function showAppDownloadModal() {
   const isStandalone = window.matchMedia('(display-mode: standalone)').matches || window.navigator.standalone === true;
   const isIOS = /iPad|iPhone|iPod/.test(navigator.userAgent) && !window.MSStream;
-  const isAndroid = /Android/.test(navigator.userAgent);
-  const liveUrl = window.location.origin || 'https://career-os-two-woad.vercel.app';
+  const origin = window.location.origin || '';
+  const isLocal = !origin || origin.includes('localhost') || origin.includes('127.0.0.1');
+  const liveUrl = isLocal ? 'https://career-os-two-woad.vercel.app' : origin;
   const qrUrl = `https://api.qrserver.com/v1/create-qr-code/?size=160x160&data=${encodeURIComponent(liveUrl)}&bgcolor=0d1117&color=ffffff&qzone=1`;
 
-  showModal({
+  const modal = showModal({
     title: '📱 Install Career OS & Download APK',
     confirmText: 'Done',
     cancelText: 'Close',
     onConfirm: (close) => close(),
     bodyHTML: `
-      <div style="display:flex;flex-direction:column;gap:var(--space-4);min-width:300px;max-width:560px">
+      <div style="display:flex;flex-direction:column;gap:var(--space-4);min-width:280px;max-width:560px">
         <!-- Status Banner -->
         <div style="background:${isStandalone ? 'var(--success-bg)' : 'rgba(124,108,240,0.1)'};border:1px solid ${isStandalone ? 'var(--success)' : 'var(--border-accent)'};padding:var(--space-3) var(--space-4);border-radius:var(--radius-md);display:flex;align-items:center;gap:var(--space-3)">
           <span style="font-size:24px">${isStandalone ? '🚀' : '✨'}</span>
@@ -53,7 +55,7 @@ export function showAppDownloadModal() {
             <p style="font-size:11.5px;color:var(--text-secondary);margin:var(--space-2) 0 var(--space-3)">
               Installs Career OS directly to your home screen or desktop application drawer with dedicated windowing and offline caching.
             </p>
-            <button class="btn btn-primary" id="btn-trigger-pwa-install" style="width:100%;justify-content:center;gap:var(--space-2)">
+            <button type="button" class="btn btn-primary" id="btn-trigger-pwa-install" style="width:100%;justify-content:center;gap:var(--space-2)">
               📥 Install Career OS App
             </button>
           `}
@@ -75,10 +77,10 @@ export function showAppDownloadModal() {
             Compiled via GitHub Actions with Android SDK and Capacitor. Download the APK directly to your phone.
           </p>
           <div style="display:flex;gap:var(--space-2);flex-wrap:wrap">
-            <a class="btn btn-secondary" href="https://github.com/SaiPhaniAnirudh/career-os/releases" target="_blank" rel="noopener" style="flex:1;justify-content:center;gap:var(--space-2);font-size:12px">
+            <a class="btn btn-secondary" href="https://github.com/SaiPhaniAnirudh/career-os/releases" target="_blank" rel="noopener noreferrer" style="flex:1;justify-content:center;gap:var(--space-2);font-size:12px">
               📦 Download APK from GitHub
             </a>
-            <a class="btn btn-ghost" href="https://github.com/SaiPhaniAnirudh/career-os/actions/workflows/build-apk.yml" target="_blank" rel="noopener" style="font-size:12px">
+            <a class="btn btn-ghost" href="https://github.com/SaiPhaniAnirudh/career-os/actions/workflows/build-apk.yml" target="_blank" rel="noopener noreferrer" style="font-size:12px">
               ⚙️ Build Pipeline
             </a>
           </div>
@@ -92,7 +94,7 @@ export function showAppDownloadModal() {
             <div style="font-size:11px;color:var(--text-secondary);line-height:1.4">
               Point your phone's camera at the QR code to open Career OS on mobile and install it in seconds.
             </div>
-            <div style="font-size:10.5px;color:var(--text-tertiary);margin-top:4px">
+            <div style="font-size:10.5px;color:var(--text-tertiary);margin-top:4px;word-break:break-all">
               URL: <code style="font-size:10px">${escapeHtml(liveUrl)}</code>
             </div>
           </div>
@@ -101,8 +103,7 @@ export function showAppDownloadModal() {
     `,
   });
 
-  // Attach PWA install click
-  const installBtn = document.getElementById('btn-trigger-pwa-install');
+  const installBtn = modal.body.querySelector('#btn-trigger-pwa-install');
   installBtn?.addEventListener('click', async () => {
     const promptEvent = window.deferredInstallPrompt;
     if (promptEvent) {
@@ -115,14 +116,7 @@ export function showAppDownloadModal() {
         showToast('Installation dismissed', 'info');
       }
     } else {
-      // Fallback advice for browsers without active deferred prompt
       showToast('Click the install icon in your browser address bar (top right) to install!', 'info');
     }
   });
-}
-
-function escapeHtml(str) {
-  const div = document.createElement('div');
-  div.textContent = str || '';
-  return div.innerHTML;
 }

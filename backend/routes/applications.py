@@ -1,24 +1,122 @@
-from datetime import datetime, timezone
+from datetime import date, datetime, timezone
 
 from flask import Blueprint, request, jsonify, g
 
 from services.supabase_client import get_supabase
-from services.errors import ApiError
+from services.errors import ApiError, is_missing_column_error, extract_missing_column_name
 from services.auth import require_auth
 
 applications_bp = Blueprint("applications", __name__, url_prefix="/api/applications")
 
 ALLOWED_STAGES = {"applied", "screening", "interview", "offer", "rejected", "withdrawn"}
+CORE_APPLICATION_FIELDS = {"user_id", "company", "role", "stage", "deadline", "notes"}
 
 
 def _parse_iso(dt_str):
     if not dt_str:
         return None
     try:
-        clean = dt_str.replace("Z", "+00:00")
+        clean = str(dt_str).replace("Z", "+00:00")
         return datetime.fromisoformat(clean)
     except Exception:
         return None
+
+
+def _clean_opt_str(value, max_len=2000):
+    if value is None:
+        return None
+    cleaned = str(value).strip()
+    if not cleaned:
+        return None
+    return cleaned[:max_len]
+
+
+def _validate_iso_date(value, field_name):
+    cleaned = _clean_opt_str(value, max_len=32)
+    if cleaned is None:
+        return None
+    try:
+        date.fromisoformat(cleaned[:10])
+    except ValueError as exc:
+        raise ApiError(f"'{field_name}' must be a valid YYYY-MM-DD date.") from exc
+    return cleaned[:10]
+
+
+def _validate_http_url(value):
+    cleaned = _clean_opt_str(value, max_len=2048)
+    if cleaned is None:
+        return None
+    if not (cleaned.startswith("http://") or cleaned.startswith("https://")):
+        raise ApiError("Job URL must begin with http:// or https://")
+    return cleaned
+
+
+def _sanitize_timeline(value):
+    if value is None:
+        return []
+    if not isinstance(value, list):
+        raise ApiError("'timeline' must be a list of activity entries.")
+    cleaned = []
+    for item in value[:100]:
+        if isinstance(item, dict):
+            cleaned.append({
+                "type": str(item.get("type") or "Note").strip()[:60],
+                "content": str(item.get("content") or "").strip()[:1000],
+                "date": str(item.get("date") or "").strip()[:40],
+            })
+    return cleaned
+
+
+def _insert_with_column_fallback(sb, row):
+    """Inserts an application row, stripping only unknown columns on schema mismatch."""
+    candidate = dict(row)
+    for _ in range(6):
+        try:
+            return sb.table("applications").insert(candidate).execute()
+        except Exception as exc:
+            if not is_missing_column_error(exc):
+                raise
+            missing_col = extract_missing_column_name(exc)
+            if missing_col and missing_col in candidate and missing_col not in CORE_APPLICATION_FIELDS:
+                candidate.pop(missing_col, None)
+            else:
+                candidate = {k: v for k, v in candidate.items() if k in CORE_APPLICATION_FIELDS}
+                return sb.table("applications").insert(candidate).execute()
+    return sb.table("applications").insert({k: v for k, v in row.items() if k in CORE_APPLICATION_FIELDS}).execute()
+
+
+def _update_with_column_fallback(sb, application_id, user_id, updates):
+    """Updates an application row, stripping only unknown columns on schema mismatch."""
+    candidate = dict(updates)
+    for _ in range(6):
+        if not candidate:
+            return None
+        try:
+            return (
+                sb.table("applications")
+                .update(candidate)
+                .eq("id", application_id)
+                .eq("user_id", user_id)
+                .execute()
+            )
+        except Exception as exc:
+            if not is_missing_column_error(exc):
+                raise
+            missing_col = extract_missing_column_name(exc)
+            if missing_col and missing_col in candidate and missing_col not in CORE_APPLICATION_FIELDS:
+                candidate.pop(missing_col, None)
+            else:
+                core_updates = {k: v for k, v in candidate.items() if k in CORE_APPLICATION_FIELDS}
+                if not core_updates:
+                    return None
+                return (
+                    sb.table("applications")
+                    .update(core_updates)
+                    .eq("id", application_id)
+                    .eq("user_id", user_id)
+                    .execute()
+                )
+    return None
 
 
 @applications_bp.get("")
@@ -87,25 +185,42 @@ def get_analytics():
     ]
 
     now = datetime.now(timezone.utc)
+    today_str = now.date().isoformat()
     active_apps = [a for a in apps if a.get("stage") not in ["rejected", "withdrawn"]]
     active_days_list = []
     recent_7_count = 0
     recent_30_count = 0
+    overdue_followups = 0
+    due_today_followups = 0
+    upcoming_deadlines = 0
 
     locations = {}
     salaries = []
 
     for a in apps:
-        created_str = a.get("created_at")
-        dt = _parse_iso(created_str)
+        is_active = a.get("stage") not in ["rejected", "withdrawn"]
+        dt = _parse_iso(a.get("created_at"))
         if dt:
+            if dt.tzinfo is None:
+                dt = dt.replace(tzinfo=timezone.utc)
             age_days = max(0, (now - dt).total_seconds() / 86400.0)
-            if a.get("stage") not in ["rejected", "withdrawn"]:
+            if is_active:
                 active_days_list.append(age_days)
             if age_days <= 7.0:
                 recent_7_count += 1
             if age_days <= 30.0:
                 recent_30_count += 1
+
+        if is_active:
+            f_date = (a.get("follow_up_date") or "")[:10]
+            if f_date:
+                if f_date < today_str:
+                    overdue_followups += 1
+                elif f_date == today_str:
+                    due_today_followups += 1
+            d_date = (a.get("deadline") or "")[:10]
+            if d_date and d_date >= today_str:
+                upcoming_deadlines += 1
 
         loc = (a.get("location") or "").strip()
         if loc:
@@ -135,10 +250,12 @@ def get_analytics():
             "recent_7_days": recent_7_count,
             "recent_30_days": recent_30_count,
             "has_salary_count": len(salaries),
+            "overdue_followups": overdue_followups,
+            "due_today_followups": due_today_followups,
+            "upcoming_deadlines": upcoming_deadlines,
             "top_locations": top_locations,
         },
     })
-
 
 
 @applications_bp.post("")
@@ -147,8 +264,8 @@ def create_application():
     user_id = g.user_id
     body = request.get_json(silent=True) or {}
 
-    company = (body.get("company") or "").strip()
-    role = (body.get("role") or "").strip()
+    company = _clean_opt_str(body.get("company"), max_len=200)
+    role = _clean_opt_str(body.get("role"), max_len=200)
     if not company or not role:
         raise ApiError("Both 'company' and 'role' are required.")
 
@@ -156,15 +273,15 @@ def create_application():
     if stage not in ALLOWED_STAGES:
         raise ApiError(f"'stage' must be one of {sorted(ALLOWED_STAGES)}.")
 
-    deadline = (body.get("deadline") or "").strip() or None
-    salary = (body.get("salary") or "").strip() or None
-    location = (body.get("location") or "").strip() or None
-    url = (body.get("url") or "").strip() or None
-    notes = (body.get("notes") or "").strip() or None
-    follow_up_date = (body.get("follow_up_date") or "").strip() or None
-    timeline = body.get("timeline") or []
+    deadline = _validate_iso_date(body.get("deadline"), "deadline")
+    follow_up_date = _validate_iso_date(body.get("follow_up_date"), "follow_up_date")
+    salary = _clean_opt_str(body.get("salary"), max_len=120)
+    location = _clean_opt_str(body.get("location"), max_len=160)
+    url = _validate_http_url(body.get("url"))
+    notes = _clean_opt_str(body.get("notes"), max_len=5000)
+    timeline = _sanitize_timeline(body.get("timeline"))
 
-    base_row = {
+    row = {
         "user_id": user_id,
         "company": company,
         "role": role,
@@ -172,29 +289,19 @@ def create_application():
         "deadline": deadline,
         "notes": notes,
     }
-    extended = {}
     if salary is not None:
-        extended["salary"] = salary
+        row["salary"] = salary
     if location is not None:
-        extended["location"] = location
+        row["location"] = location
     if url is not None:
-        extended["url"] = url
+        row["url"] = url
     if follow_up_date is not None:
-        extended["follow_up_date"] = follow_up_date
+        row["follow_up_date"] = follow_up_date
     if timeline:
-        extended["timeline"] = timeline
+        row["timeline"] = timeline
 
-    full_row = {**base_row, **extended}
     sb = get_supabase()
-    try:
-        res = sb.table("applications").insert(full_row).execute()
-    except Exception as exc:
-        err_msg = str(getattr(exc, "message", exc)).lower()
-        if "does not exist" in err_msg or getattr(exc, "code", "") == "42703":
-            # Remote schema lacks extended columns — fall back to base fields
-            res = sb.table("applications").insert(base_row).execute()
-        else:
-            raise
+    res = _insert_with_column_fallback(sb, row)
     return jsonify(res.data[0]), 201
 
 
@@ -208,39 +315,38 @@ def update_application(application_id):
         raise ApiError(f"'stage' must be one of {sorted(ALLOWED_STAGES)}.")
 
     updatable_fields = {"company", "role", "stage", "deadline", "notes", "salary", "location", "url", "follow_up_date", "timeline"}
-    updates = {k: v for k, v in body.items() if k in updatable_fields}
+    updates = {}
+    for k in updatable_fields:
+        if k not in body:
+            continue
+        val = body[k]
+        if k in {"company", "role"}:
+            cleaned = _clean_opt_str(val, max_len=200)
+            if not cleaned:
+                raise ApiError(f"'{k}' cannot be empty.")
+            updates[k] = cleaned
+        elif k == "deadline":
+            updates[k] = _validate_iso_date(val, "deadline")
+        elif k == "follow_up_date":
+            updates[k] = _validate_iso_date(val, "follow_up_date")
+        elif k == "url":
+            updates[k] = _validate_http_url(val)
+        elif k == "timeline":
+            updates[k] = _sanitize_timeline(val)
+        elif k == "notes":
+            updates[k] = _clean_opt_str(val, max_len=5000)
+        elif k in {"salary", "location"}:
+            updates[k] = _clean_opt_str(val, max_len=160)
+        else:
+            updates[k] = val
+
     if not updates:
         raise ApiError("No valid fields to update.")
 
-    if "deadline" in updates and not (updates["deadline"] or "").strip():
-        updates["deadline"] = None
-    if "follow_up_date" in updates and not (updates["follow_up_date"] or "").strip():
-        updates["follow_up_date"] = None
-
     sb = get_supabase()
-    try:
-        res = (
-            sb.table("applications")
-            .update(updates)
-            .eq("id", application_id)
-            .eq("user_id", user_id)
-            .execute()
-        )
-    except Exception as exc:
-        err_msg = str(getattr(exc, "message", exc)).lower()
-        if "does not exist" in err_msg or getattr(exc, "code", "") == "42703":
-            core_updates = {k: v for k, v in updates.items() if k in {"company", "role", "stage", "deadline", "notes"}}
-            if not core_updates:
-                return jsonify({"id": application_id, **updates})
-            res = (
-                sb.table("applications")
-                .update(core_updates)
-                .eq("id", application_id)
-                .eq("user_id", user_id)
-                .execute()
-            )
-        else:
-            raise
+    res = _update_with_column_fallback(sb, application_id, user_id, updates)
+    if res is None:
+        return jsonify({"id": application_id, **updates})
     if not res.data:
         raise ApiError("Application not found.", status_code=404)
     return jsonify(res.data[0])

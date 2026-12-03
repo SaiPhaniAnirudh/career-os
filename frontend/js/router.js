@@ -16,9 +16,14 @@ export function navigate(path) {
   window.location.hash = path;
 }
 
-/** Get the current route path. */
+/** Get the current full hash route path (including query string). */
 export function currentRoute() {
   return window.location.hash.slice(1) || '/';
+}
+
+/** Get the current base route path without query parameters. */
+export function currentBaseRoute() {
+  return currentRoute().split('?')[0] || '/';
 }
 
 /** Start the router — listens for hash changes and renders into `container`. */
@@ -36,12 +41,14 @@ export function startRouter(containerId) {
       return;
     }
 
-    const path = currentRoute();
-    const basePath = path.split('?')[0] || '/';
+    const basePath = currentBaseRoute();
 
-    // Run cleanup from previous page
     if (typeof currentCleanup === 'function') {
-      currentCleanup();
+      try {
+        currentCleanup();
+      } catch (err) {
+        console.warn('Route cleanup error:', err);
+      }
       currentCleanup = null;
     }
 
@@ -49,12 +56,10 @@ export function startRouter(containerId) {
     if (handler) {
       container.innerHTML = '';
       container.classList.remove('fade-in');
-      // Force reflow to restart animation
       void container.offsetWidth;
       container.classList.add('fade-in');
       currentCleanup = await handler(container);
     } else {
-      // Default redirect
       navigate('/dashboard');
     }
   }

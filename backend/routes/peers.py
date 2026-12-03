@@ -1,10 +1,59 @@
 from flask import Blueprint, request, jsonify, g
 
 from services.supabase_client import get_supabase
-from services.errors import ApiError
+from services.errors import ApiError, is_missing_column_error, extract_missing_column_name
 from services.auth import require_auth
 
 peers_bp = Blueprint("peers", __name__, url_prefix="/api/peers")
+
+_CORE_PEER_FIELDS = {"user_id", "target_role", "skills", "bio"}
+
+
+def _resolve_display_name(body, contact_email):
+    display_name = (body.get("display_name") or "").strip()
+    if display_name:
+        return display_name[:80]
+    if contact_email and "@" in contact_email:
+        return contact_email.split("@")[0].capitalize()[:80]
+    meta = getattr(g, "user_metadata", None) or {}
+    user_email = getattr(g, "user_email", None)
+    fallback = (
+        meta.get("full_name")
+        or meta.get("name")
+        or (user_email.split("@")[0].capitalize() if user_email else "Candidate")
+    )
+    return str(fallback)[:80]
+
+
+def _save_profile_with_fallback(sb, existing_data, full_profile):
+    candidate = dict(full_profile)
+    for _ in range(6):
+        try:
+            if existing_data:
+                return (
+                    sb.table("peer_profiles")
+                    .update(candidate)
+                    .eq("user_id", full_profile["user_id"])
+                    .execute()
+                )
+            return sb.table("peer_profiles").insert(candidate).execute()
+        except Exception as exc:
+            if not is_missing_column_error(exc):
+                raise
+            missing_col = extract_missing_column_name(exc)
+            if missing_col and missing_col in candidate and missing_col not in _CORE_PEER_FIELDS:
+                candidate.pop(missing_col, None)
+            else:
+                core_only = {k: v for k, v in candidate.items() if k in _CORE_PEER_FIELDS}
+                if existing_data:
+                    return (
+                        sb.table("peer_profiles")
+                        .update(core_only)
+                        .eq("user_id", full_profile["user_id"])
+                        .execute()
+                    )
+                return sb.table("peer_profiles").insert(core_only).execute()
+    raise ApiError("Could not save peer profile due to schema mismatch.", status_code=503)
 
 
 @peers_bp.get("/me")
@@ -23,7 +72,7 @@ def save_profile():
     user_id = g.user_id
     body = request.get_json(silent=True) or {}
 
-    target_role = (body.get("target_role") or "").strip()
+    target_role = (body.get("target_role") or "").strip()[:150]
     if not target_role:
         raise ApiError("'target_role' is required.")
 
@@ -32,63 +81,29 @@ def save_profile():
         skills = [s.strip().lower() for s in skills.split(",") if s.strip()]
     elif isinstance(skills, list):
         skills = [str(s).strip().lower() for s in skills if str(s).strip()]
+    else:
+        skills = []
+    # Deduplicate while preserving order, cap at 30
+    skills = list(dict.fromkeys(skills))[:30]
 
-    display_name = (body.get("display_name") or "").strip()
-    contact_email = (body.get("contact_email") or "").strip() or None
-    if not display_name:
-        if contact_email and "@" in contact_email:
-            display_name = contact_email.split("@")[0].capitalize()
-        else:
-            try:
-                sb_auth = get_supabase()
-                user_res = sb_auth.auth.get_user(g.user_token)
-                meta = getattr(user_res.user, "user_metadata", {}) or {}
-                display_name = meta.get("full_name") or meta.get("name") or (user_res.user.email.split("@")[0].capitalize() if user_res.user.email else "Candidate")
-            except Exception:
-                display_name = "Candidate"
+    contact_email = (body.get("contact_email") or "").strip()[:200] or None
+    display_name = _resolve_display_name(body, contact_email)
 
-    base_profile = {
+    full_profile = {
         "user_id": user_id,
         "display_name": display_name,
         "target_role": target_role,
         "skills": skills,
-        "bio": (body.get("bio") or "").strip(),
-    }
-    extended_fields = {
-        "target_company": (body.get("target_company") or "").strip(),
-        "experience_level": body.get("experience_level") or "Mid-Level",
-        "availability": body.get("availability") or "Flexible",
+        "bio": (body.get("bio") or "").strip()[:1000],
+        "target_company": (body.get("target_company") or "").strip()[:150],
+        "experience_level": (body.get("experience_level") or "Mid-Level").strip()[:60],
+        "availability": (body.get("availability") or "Flexible").strip()[:60],
         "contact_email": contact_email,
     }
-    full_profile = {**base_profile, **extended_fields}
 
     sb = get_supabase()
-    # Check if profile exists for upsert behavior (primary key is user_id)
     existing = sb.table("peer_profiles").select("user_id").eq("user_id", user_id).execute()
-    try:
-        if existing.data:
-            res = (
-                sb.table("peer_profiles")
-                .update(full_profile)
-                .eq("user_id", user_id)
-                .execute()
-            )
-        else:
-            res = sb.table("peer_profiles").insert(full_profile).execute()
-    except Exception as exc:
-        err_msg = str(getattr(exc, "message", exc)).lower()
-        if "does not exist" in err_msg or getattr(exc, "code", "") == "42703":
-            if existing.data:
-                res = (
-                    sb.table("peer_profiles")
-                    .update(base_profile)
-                    .eq("user_id", user_id)
-                    .execute()
-                )
-            else:
-                res = sb.table("peer_profiles").insert(base_profile).execute()
-        else:
-            raise
+    res = _save_profile_with_fallback(sb, existing.data, full_profile)
 
     return jsonify(res.data[0] if res.data else full_profile), 200
 
@@ -110,7 +125,6 @@ def list_peers():
     my_role = (my_profile.get("target_role") or "").lower() if my_profile else ""
     my_company = (my_profile.get("target_company") or "").lower() if my_profile else ""
 
-    # Fetch peers
     peers_res = (
         sb.table("peer_profiles")
         .select("*")
@@ -126,19 +140,15 @@ def list_peers():
         peer_role = (peer.get("target_role") or "").lower()
         peer_company = (peer.get("target_company") or "").lower()
 
-        # Calculate compatibility heuristic (0 - 100%)
         score = 40.0  # Base common ground
 
-        # Role similarity bonus
         if my_role and peer_role:
             if my_role in peer_role or peer_role in my_role:
                 score += 25.0
 
-        # Company match bonus
         if my_company and peer_company and my_company == peer_company:
             score += 15.0
 
-        # Shared skills bonus
         overlap = my_skills & peer_skills
         if my_skills or peer_skills:
             union = my_skills | peer_skills
@@ -150,7 +160,6 @@ def list_peers():
         peer_with_score["shared_skills"] = sorted(list(overlap))
         peers.append(peer_with_score)
 
-    # Sort descending by compatibility score
     peers.sort(key=lambda x: x["match_score"], reverse=True)
     return jsonify(peers)
 
@@ -160,8 +169,8 @@ def list_peers():
 def send_request():
     user_id = g.user_id
     body = request.get_json(silent=True) or {}
-    receiver_id = body.get("receiver_id")
-    message = (body.get("message") or "").strip()
+    receiver_id = (body.get("receiver_id") or "").strip()
+    message = (body.get("message") or "").strip()[:500]
 
     if not receiver_id:
         raise ApiError("'receiver_id' is required.")
@@ -170,7 +179,6 @@ def send_request():
 
     sb = get_supabase()
     try:
-        # Check for existing request
         existing = (
             sb.table("peer_requests")
             .select("id, status")
@@ -178,8 +186,11 @@ def send_request():
             .eq("receiver_id", receiver_id)
             .execute()
         )
-        if existing.data and existing.data[0]["status"] == "pending":
-            raise ApiError("A pending connection request already exists.", status_code=409)
+        for row in existing.data or []:
+            if row.get("status") == "pending":
+                raise ApiError("A pending connection request already exists.", status_code=409)
+            if row.get("status") == "accepted":
+                raise ApiError("You are already connected with this peer.", status_code=409)
 
         res = (
             sb.table("peer_requests")
@@ -198,7 +209,7 @@ def send_request():
         raise
     except Exception as exc:
         if "peer_requests" in str(exc):
-            raise ApiError("Connection requests feature requires database migration (peer_requests table). Please run schema migration in Supabase SQL editor.", status_code=503)
+            raise ApiError("Connection requests feature requires database migration (peer_requests table). Please run schema migration in Supabase SQL editor.", status_code=503) from exc
         raise
 
 
@@ -209,17 +220,14 @@ def list_requests():
     sb = get_supabase()
 
     try:
-        # Requests received
-        incoming = (
+        incoming_res = (
             sb.table("peer_requests")
             .select("id, sender_id, status, message, created_at")
             .eq("receiver_id", user_id)
             .order("created_at", desc=True)
             .execute()
         )
-
-        # Requests sent
-        outgoing = (
+        outgoing_res = (
             sb.table("peer_requests")
             .select("id, receiver_id, status, message, created_at")
             .eq("sender_id", user_id)
@@ -227,7 +235,41 @@ def list_requests():
             .execute()
         )
 
-        return jsonify({"incoming": incoming.data, "outgoing": outgoing.data})
+        incoming = [dict(r) for r in (incoming_res.data or [])]
+        outgoing = [dict(r) for r in (outgoing_res.data or [])]
+
+        # Batch enrich peer names/roles where available
+        peer_ids = list({
+            *(r.get("sender_id") for r in incoming if r.get("sender_id")),
+            *(r.get("receiver_id") for r in outgoing if r.get("receiver_id")),
+        })
+        profiles_by_id = {}
+        if peer_ids:
+            try:
+                prof_res = (
+                    sb.table("peer_profiles")
+                    .select("user_id, display_name, target_role, target_company")
+                    .in_("user_id", peer_ids)
+                    .execute()
+                )
+                for p in prof_res.data or []:
+                    profiles_by_id[p["user_id"]] = p
+            except Exception:
+                pass
+
+        for r in incoming:
+            prof = profiles_by_id.get(r.get("sender_id"), {})
+            r["peer_name"] = prof.get("display_name") or prof.get("target_role") or "Peer"
+            r["peer_role"] = prof.get("target_role") or ""
+            r["peer_company"] = prof.get("target_company") or ""
+
+        for r in outgoing:
+            prof = profiles_by_id.get(r.get("receiver_id"), {})
+            r["peer_name"] = prof.get("display_name") or prof.get("target_role") or "Peer"
+            r["peer_role"] = prof.get("target_role") or ""
+            r["peer_company"] = prof.get("target_company") or ""
+
+        return jsonify({"incoming": incoming, "outgoing": outgoing})
     except Exception:
         # Return empty requests if table does not yet exist
         return jsonify({"incoming": [], "outgoing": []})
@@ -258,4 +300,4 @@ def respond_request(request_id):
     except ApiError:
         raise
     except Exception as exc:
-        raise ApiError(f"Could not update request: {exc}", status_code=500)
+        raise ApiError(f"Could not update request: {exc}", status_code=500) from exc

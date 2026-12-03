@@ -1,7 +1,8 @@
 """Tests the Flask route logic in isolation: mocks the Supabase client and
-auth so we can exercise every route's validation, status codes, and request
-handling without a live network call or real session.
+auth so we can exercise every route's validation, security guards, status codes,
+and request handling without a live network call or real session.
 """
+import io
 import sys
 from unittest.mock import MagicMock, patch
 
@@ -22,10 +23,19 @@ def make_chainable_table(return_data):
     m.delete.return_value = m
     m.eq.return_value = m
     m.neq.return_value = m
+    m.in_.return_value = m
     m.order.return_value = m
     m.limit.return_value = m
     m.execute.return_value = _fake_execute_result(return_data)
     return m
+
+
+def _mock_auth_user(mock_auth_sb, user_id="u1", email="u1@test.com", metadata=None):
+    fake_user = MagicMock()
+    fake_user.user.id = user_id
+    fake_user.user.email = email
+    fake_user.user.user_metadata = metadata or {}
+    mock_auth_sb.return_value.auth.get_user.return_value = fake_user
 
 
 def test_applications_crud():
@@ -34,9 +44,7 @@ def test_applications_crud():
     with patch("routes.applications.get_supabase") as mock_sb, \
          patch("services.auth.get_supabase") as mock_auth_sb:
 
-        fake_user = MagicMock()
-        fake_user.user.id = "11111111-1111-1111-1111-111111111111"
-        mock_auth_sb.return_value.auth.get_user.return_value = fake_user
+        _mock_auth_user(mock_auth_sb, user_id="11111111-1111-1111-1111-111111111111")
 
         client = app_module.app.test_client()
         headers = {"Authorization": "Bearer faketoken"}
@@ -95,6 +103,10 @@ def test_missing_auth_header_rejected():
     ]:
         r = getattr(client, method)(path)
         assert r.status_code == 401, f"{path} did not reject missing auth: {r.status_code}"
+
+    # Empty Bearer token should also be rejected cleanly
+    r = client.get("/api/applications", headers={"Authorization": "Bearer   "})
+    assert r.status_code == 401
     print("test_missing_auth_header_rejected PASSED")
 
 
@@ -110,9 +122,7 @@ def test_applications_work_without_groq_key():
          patch("services.auth.get_supabase") as mock_auth_sb, \
          patch.object(Config, "GROQ_API_KEY", ""):
 
-        fake_user = MagicMock()
-        fake_user.user.id = "u1"
-        mock_auth_sb.return_value.auth.get_user.return_value = fake_user
+        _mock_auth_user(mock_auth_sb, user_id="u1")
         mock_sb.return_value.table.return_value = make_chainable_table([])
 
         client = app_module.app.test_client()
@@ -128,9 +138,7 @@ def test_skill_gaps_aggregates_and_ranks_missing_keywords():
     with patch("routes.skill_gaps.get_supabase") as mock_sb, \
          patch("services.auth.get_supabase") as mock_auth_sb:
 
-        fake_user = MagicMock()
-        fake_user.user.id = "u1"
-        mock_auth_sb.return_value.auth.get_user.return_value = fake_user
+        _mock_auth_user(mock_auth_sb, user_id="u1")
 
         rows = [
             {"missing_keywords": ["sql", "docker"], "created_at": "2026-01-01"},
@@ -157,9 +165,7 @@ def test_interview_503_when_groq_key_missing():
          patch("services.auth.get_supabase") as mock_auth_sb, \
          patch.object(Config, "GROQ_API_KEY", ""):
 
-        fake_user = MagicMock()
-        fake_user.user.id = "u1"
-        mock_auth_sb.return_value.auth.get_user.return_value = fake_user
+        _mock_auth_user(mock_auth_sb, user_id="u1")
 
         client = app_module.app.test_client()
         r = client.post(
@@ -176,9 +182,7 @@ def test_application_extended_fields():
     with patch("routes.applications.get_supabase") as mock_sb, \
          patch("services.auth.get_supabase") as mock_auth_sb:
 
-        fake_user = MagicMock()
-        fake_user.user.id = "u1"
-        mock_auth_sb.return_value.auth.get_user.return_value = fake_user
+        _mock_auth_user(mock_auth_sb, user_id="u1")
 
         created_row = {
             "id": "app-2",
@@ -219,15 +223,88 @@ def test_application_extended_fields():
     print("test_application_extended_fields PASSED")
 
 
-def test_interview_sessions_list():
+def test_application_validation_and_partial_column_fallback():
+    import app as app_module
+
+    with patch("routes.applications.get_supabase") as mock_sb, \
+         patch("services.auth.get_supabase") as mock_auth_sb:
+
+        _mock_auth_user(mock_auth_sb, user_id="u1")
+        client = app_module.app.test_client()
+        headers = {"Authorization": "Bearer faketoken"}
+
+        # Reject invalid URL scheme
+        r = client.post(
+            "/api/applications",
+            json={"company": "Acme", "role": "SWE", "url": "javascript:alert(1)"},
+            headers=headers,
+        )
+        assert r.status_code == 400, r.get_json()
+
+        # Reject invalid date format
+        r = client.post(
+            "/api/applications",
+            json={"company": "Acme", "role": "SWE", "deadline": "not-a-date"},
+            headers=headers,
+        )
+        assert r.status_code == 400, r.get_json()
+
+        # Reject empty company on PATCH
+        r = client.patch(
+            "/api/applications/app-1",
+            json={"company": "   "},
+            headers=headers,
+        )
+        assert r.status_code == 400, r.get_json()
+
+        # Partial column fallback: only 'follow_up_date' fails schema cache,
+        # while 'salary' and 'location' are preserved on retry
+        captured_inserts = []
+
+        class MissingColExc(Exception):
+            code = "PGRST204"
+            message = "Could not find the 'follow_up_date' column of 'applications' in the schema cache"
+
+        def fake_insert(payload):
+            captured_inserts.append(dict(payload))
+            m = MagicMock()
+            if "follow_up_date" in payload:
+                m.execute.side_effect = MissingColExc()
+            else:
+                m.execute.return_value = _fake_execute_result([{"id": "app-fallback", **payload}])
+            return m
+
+        tbl = MagicMock()
+        tbl.insert.side_effect = fake_insert
+        mock_sb.return_value.table.return_value = tbl
+
+        r = client.post(
+            "/api/applications",
+            json={
+                "company": "Stripe",
+                "role": "SWE",
+                "salary": "$200k",
+                "location": "Remote",
+                "follow_up_date": "2026-12-10",
+            },
+            headers=headers,
+        )
+        assert r.status_code == 201, r.get_json()
+        assert len(captured_inserts) == 2
+        assert "follow_up_date" not in captured_inserts[1]
+        assert captured_inserts[1]["salary"] == "$200k"
+        assert captured_inserts[1]["location"] == "Remote"
+
+    print("test_application_validation_and_partial_column_fallback PASSED")
+
+
+def test_interview_sessions_list_and_guards():
     import app as app_module
 
     with patch("routes.interview.get_supabase") as mock_sb, \
          patch("services.auth.get_supabase") as mock_auth_sb:
 
-        fake_user = MagicMock()
-        fake_user.user.id = "u1"
-        mock_auth_sb.return_value.auth.get_user.return_value = fake_user
+        _mock_auth_user(mock_auth_sb, user_id="u1")
 
         sessions_data = [
             {
@@ -240,30 +317,38 @@ def test_interview_sessions_list():
         mock_sb.return_value.table.return_value = make_chainable_table(sessions_data)
 
         client = app_module.app.test_client()
-        r = client.get("/api/interview/sessions", headers={"Authorization": "Bearer faketoken"})
+        headers = {"Authorization": "Bearer faketoken"}
+        r = client.get("/api/interview/sessions", headers=headers)
         assert r.status_code == 200, r.get_json()
         assert len(r.get_json()) == 1
         assert r.get_json()[0]["id"] == "sess-1"
 
-    print("test_interview_sessions_list PASSED")
+        # Feedback requires at least one candidate answer
+        r = client.post("/api/interview/feedback", json={"session_id": "sess-1"}, headers=headers)
+        assert r.status_code == 400, r.get_json()
+
+        # Delete session
+        r = client.delete("/api/interview/sessions/sess-1", headers=headers)
+        assert r.status_code == 200, r.get_json()
+        assert r.get_json()["deleted"] is True
+
+    print("test_interview_sessions_list_and_guards PASSED")
 
 
-def test_matching_stopword_filtering():
+def test_matching_stopword_filtering_and_short_tech_tokens():
     import app as app_module
 
     with patch("routes.matching.get_supabase") as mock_sb, \
          patch("services.auth.get_supabase") as mock_auth_sb:
 
-        fake_user = MagicMock()
-        fake_user.user.id = "u1"
-        mock_auth_sb.return_value.auth.get_user.return_value = fake_user
+        _mock_auth_user(mock_auth_sb, user_id="u1")
 
         mock_sb.return_value.table.return_value = make_chainable_table([{"id": "jd-1"}])
 
         client = app_module.app.test_client()
         raw_jd = (
             "We are a fast-paced company looking for an experienced candidate with strong "
-            "skills and responsibilities. Required: Python, Docker, Kubernetes."
+            "skills and responsibilities. Required: Python, Docker, Kubernetes, Go, C#, AI/ML, CI/CD, .NET."
         )
         r = client.post(
             "/api/jd/submit",
@@ -272,19 +357,73 @@ def test_matching_stopword_filtering():
         )
         assert r.status_code == 201, r.get_json()
 
-        # Verify parsed_requirements from the mock insert call
         insert_args = mock_sb.return_value.table.return_value.insert.call_args[0][0]
         parsed = insert_args["parsed_requirements"]
-        assert "python" in parsed
-        assert "docker" in parsed
-        assert "kubernetes" in parsed
-        # Check boilerplate words are stripped
-        assert "company" not in parsed
-        assert "candidate" not in parsed
-        assert "responsibilities" not in parsed
-        assert "skills" not in parsed
+        for expected in ("python", "docker", "kubernetes", "go", "c#", "ci", "cd", ".net"):
+            assert expected in parsed, f"Expected '{expected}' in {parsed}"
+        for stripped in ("company", "candidate", "responsibilities", "skills", "fast", "paced"):
+            assert stripped not in parsed, f"Expected '{stripped}' to be filtered out"
 
-    print("test_matching_stopword_filtering PASSED")
+    print("test_matching_stopword_filtering_and_short_tech_tokens PASSED")
+
+
+def test_match_returns_matched_keywords_and_ats_export():
+    import app as app_module
+    from config import Config
+
+    with patch("routes.matching.get_supabase") as mock_sb, \
+         patch("services.auth.get_supabase") as mock_auth_sb, \
+         patch.object(Config, "GROQ_API_KEY", ""):
+
+        _mock_auth_user(mock_auth_sb, user_id="u1", email="alex.dev@example.com")
+
+        resume_row = {
+            "id": "res-1",
+            "raw_text": "Alex Dev\nalex.dev@example.com\n- Built Python and Docker microservices improving throughput by 40%.",
+            "parsed_skills": ["python", "docker", "microservices"],
+        }
+        jd_row = {
+            "id": "jd-1",
+            "raw_text": "Looking for Python, Docker, Kubernetes.",
+            "parsed_requirements": ["python", "docker", "kubernetes"],
+        }
+
+        def table_side_effect(name):
+            if name == "resumes":
+                return make_chainable_table([resume_row])
+            if name == "job_descriptions":
+                return make_chainable_table([jd_row])
+            return make_chainable_table([{
+                "id": "match-1",
+                "match_score": 66.7,
+                "missing_keywords": ["kubernetes"],
+                "suggestions": [],
+            }])
+
+        mock_sb.return_value.table.side_effect = table_side_effect
+
+        client = app_module.app.test_client()
+        headers = {"Authorization": "Bearer faketoken"}
+
+        r = client.post("/api/match", json={"resume_id": "res-1", "jd_id": "jd-1"}, headers=headers)
+        assert r.status_code == 201, r.get_json()
+        body = r.get_json()
+        assert body["matched_keywords"] == ["docker", "python"], body
+        assert body["missing_keywords"] == ["kubernetes"], body
+
+        # Deterministic ATS resume export without Groq key
+        r_ats = client.post(
+            "/api/resume/ats-export",
+            json={"resume_id": "res-1", "jd_id": "jd-1"},
+            headers=headers,
+        )
+        assert r_ats.status_code == 200, r_ats.get_json()
+        ats = r_ats.get_json()
+        assert ats["name"] == "Alex Dev"
+        assert "python" in ats["skills"]
+        assert ats["ai_enhanced"] is False
+
+    print("test_match_returns_matched_keywords_and_ats_export PASSED")
 
 
 def test_peer_profile_and_discovery():
@@ -293,16 +432,14 @@ def test_peer_profile_and_discovery():
     with patch("routes.peers.get_supabase") as mock_sb, \
          patch("services.auth.get_supabase") as mock_auth_sb:
 
-        fake_user = MagicMock()
-        fake_user.user.id = "u1"
-        mock_auth_sb.return_value.auth.get_user.return_value = fake_user
+        _mock_auth_user(mock_auth_sb, user_id="u1")
 
         client = app_module.app.test_client()
         headers = {"Authorization": "Bearer faketoken"}
 
-        # 1. Profile save
         profile_row = {
             "user_id": "u1",
+            "display_name": "Alex",
             "target_role": "Backend Engineer",
             "target_company": "Google",
             "skills": ["python", "docker"],
@@ -312,17 +449,12 @@ def test_peer_profile_and_discovery():
             "contact_email": "u1@test.com",
         }
         mock_sb.return_value.table.return_value = make_chainable_table([])
-        # First save (insert)
-        r = client.post(
-            "/api/peers/profile",
-            json=profile_row,
-            headers=headers,
-        )
+        r = client.post("/api/peers/profile", json=profile_row, headers=headers)
         assert r.status_code == 200, r.get_json()
 
-        # 2. Peer discovery
         peer_candidate = {
             "user_id": "u2",
+            "display_name": "Sam",
             "target_role": "Backend Software Engineer",
             "target_company": "Google",
             "skills": ["python", "kubernetes"],
@@ -338,8 +470,6 @@ def test_peer_profile_and_discovery():
         assert len(peers) == 1
         assert peers[0]["match_score"] > 40.0
 
-        # 3. Connection request
-        req_row = {"id": "req-1", "sender_id": "u1", "receiver_id": "u2", "status": "pending"}
         mock_sb.return_value.table.return_value = make_chainable_table([])
         r = client.post(
             "/api/peers/connect",
@@ -347,6 +477,15 @@ def test_peer_profile_and_discovery():
             headers=headers,
         )
         assert r.status_code == 201, r.get_json()
+
+        # Duplicate pending request blocked with 409
+        mock_sb.return_value.table.return_value = make_chainable_table([{"id": "req-1", "status": "pending"}])
+        r = client.post(
+            "/api/peers/connect",
+            json={"receiver_id": "u2", "message": "Ping again"},
+            headers=headers,
+        )
+        assert r.status_code == 409, r.get_json()
 
     print("test_peer_profile_and_discovery PASSED")
 
@@ -356,19 +495,17 @@ def test_jd_scrape():
 
     with patch("routes.matching.get_supabase") as mock_sb, \
          patch("services.auth.get_supabase") as mock_auth_sb, \
+         patch("routes.matching.socket.getaddrinfo") as mock_dns, \
          patch("routes.matching.requests.get") as mock_http_get:
 
-        fake_user = MagicMock()
-        fake_user.user.id = "u1"
-        mock_auth_sb.return_value.auth.get_user.return_value = fake_user
+        _mock_auth_user(mock_auth_sb, user_id="u1")
+        mock_dns.return_value = [(2, 1, 6, "", ("93.184.216.34", 443))]
 
-        # 1. Test invalid URL format
         client = app_module.app.test_client()
         headers = {"Authorization": "Bearer faketoken"}
         r = client.post("/api/jd/scrape", json={"url": "ftp://bad-url"}, headers=headers)
         assert r.status_code == 400, r.get_json()
 
-        # 2. Test valid HTML scraping
         html_content = """
         <!DOCTYPE html>
         <html>
@@ -385,6 +522,7 @@ def test_jd_scrape():
         """
         mock_resp = MagicMock()
         mock_resp.status_code = 200
+        mock_resp.headers = {"Content-Type": "text/html; charset=utf-8"}
         mock_resp.text = html_content
         mock_http_get.return_value = mock_resp
 
@@ -401,7 +539,6 @@ def test_jd_scrape():
         assert body["title"] == "Staff Backend Engineer at Stripe"
         assert body["source_url"] == "https://stripe.com/jobs/staff-backend"
 
-        # Check table insertion contents
         insert_args = mock_sb.return_value.table.return_value.insert.call_args[0][0]
         parsed = insert_args["parsed_requirements"]
         assert "python" in parsed
@@ -409,6 +546,57 @@ def test_jd_scrape():
         assert "redis" in parsed
 
     print("test_jd_scrape PASSED")
+
+
+def test_jd_scrape_ssrf_blocked():
+    import app as app_module
+
+    with patch("services.auth.get_supabase") as mock_auth_sb, \
+         patch("routes.matching.requests.get") as mock_http_get:
+
+        _mock_auth_user(mock_auth_sb, user_id="u1")
+        client = app_module.app.test_client()
+        headers = {"Authorization": "Bearer faketoken"}
+
+        for unsafe_url in (
+            "http://127.0.0.1:5000/api/health",
+            "http://169.254.169.254/latest/meta-data/",
+            "http://10.0.0.1/internal",
+            "http://localhost/admin",
+            "http://metadata.internal/secret",
+        ):
+            r = client.post("/api/jd/scrape", json={"url": unsafe_url}, headers=headers)
+            assert r.status_code == 400, f"SSRF not blocked for {unsafe_url}: {r.status_code}"
+        assert not mock_http_get.called
+
+        # DNS resolving to private IP must also be blocked
+        with patch("routes.matching.socket.getaddrinfo") as mock_dns:
+            mock_dns.return_value = [(2, 1, 6, "", ("192.168.1.50", 80))]
+            r = client.post("/api/jd/scrape", json={"url": "https://rebind.example.com/job"}, headers=headers)
+            assert r.status_code == 400
+            assert not mock_http_get.called
+
+    print("test_jd_scrape_ssrf_blocked PASSED")
+
+
+def test_resume_upload_pdf_validation():
+    import app as app_module
+
+    with patch("services.auth.get_supabase") as mock_auth_sb:
+        _mock_auth_user(mock_auth_sb, user_id="u1")
+        client = app_module.app.test_client()
+        headers = {"Authorization": "Bearer faketoken"}
+
+        # Corrupt PDF bytes -> clean 400 ApiError, never 500
+        r = client.post(
+            "/api/resume/upload",
+            data={"file": (io.BytesIO(b"not a real pdf"), "resume.pdf")},
+            content_type="multipart/form-data",
+            headers=headers,
+        )
+        assert r.status_code == 400, r.get_json()
+
+    print("test_resume_upload_pdf_validation PASSED")
 
 
 def test_resume_optimize():
@@ -419,11 +607,8 @@ def test_resume_optimize():
          patch("services.auth.get_supabase") as mock_auth_sb, \
          patch("routes.matching.generate") as mock_generate:
 
-        fake_user = MagicMock()
-        fake_user.user.id = "u1"
-        mock_auth_sb.return_value.auth.get_user.return_value = fake_user
+        _mock_auth_user(mock_auth_sb, user_id="u1")
 
-        # Mock LLM return
         mock_generate.return_value = """[
             {
                 "original": "Built backend API services for customers",
@@ -452,14 +637,11 @@ def test_resume_optimize():
         assert body["optimizations"][0]["framework"] == "Google XYZ"
         assert "42% latency reduction" in body["optimizations"][0]["metric_suggestion"]
 
-    # Test 503 when GROQ key missing
-    with patch("routes.matching.get_supabase") as mock_sb, \
+    with patch("routes.matching.get_supabase"), \
          patch("services.auth.get_supabase") as mock_auth_sb, \
          patch.object(Config, "GROQ_API_KEY", ""):
 
-        fake_user = MagicMock()
-        fake_user.user.id = "u1"
-        mock_auth_sb.return_value.auth.get_user.return_value = fake_user
+        _mock_auth_user(mock_auth_sb, user_id="u1")
 
         client = app_module.app.test_client()
         r = client.post(
@@ -478,9 +660,7 @@ def test_application_analytics():
     with patch("routes.applications.get_supabase") as mock_sb, \
          patch("services.auth.get_supabase") as mock_auth_sb:
 
-        fake_user = MagicMock()
-        fake_user.user.id = "u1"
-        mock_auth_sb.return_value.auth.get_user.return_value = fake_user
+        _mock_auth_user(mock_auth_sb, user_id="u1")
 
         sample_apps = [
             {"id": "a1", "stage": "applied", "location": "Remote", "salary": "$150k", "created_at": "2026-08-01T00:00:00Z"},
@@ -497,24 +677,19 @@ def test_application_analytics():
         body = r.get_json()
 
         assert body["total_applications"] == 5
-        assert body["active_applications"] == 4  # excludes rejected
+        assert body["active_applications"] == 4
         assert body["stage_counts"]["offer"] == 1
         assert body["stage_counts"]["interview"] == 1
         assert body["stage_counts"]["screening"] == 1
         assert body["stage_counts"]["applied"] == 1
         assert body["stage_counts"]["rejected"] == 1
 
-        # Funnel checks:
         funnel = body["funnel"]
         assert len(funnel) == 4
-        assert funnel[0]["stage"] == "Applied"
-        assert funnel[0]["count"] == 5
-        assert funnel[1]["stage"] == "Screening"
-        assert funnel[1]["count"] == 3  # screening + interview + offer
-        assert funnel[2]["stage"] == "Interview"
-        assert funnel[2]["count"] == 2  # interview + offer
-        assert funnel[3]["stage"] == "Offer"
-        assert funnel[3]["count"] == 1  # offer
+        assert funnel[0]["stage"] == "Applied" and funnel[0]["count"] == 5
+        assert funnel[1]["stage"] == "Screening" and funnel[1]["count"] == 3
+        assert funnel[2]["stage"] == "Interview" and funnel[2]["count"] == 2
+        assert funnel[3]["stage"] == "Offer" and funnel[3]["count"] == 1
 
         metrics = body["metrics"]
         assert metrics["overall_offer_rate"] == 20.0
@@ -525,6 +700,42 @@ def test_application_analytics():
     print("test_application_analytics PASSED")
 
 
+def test_supabase_client_thread_isolation():
+    import app as app_module
+    from flask import g
+    from config import Config
+    from services import supabase_client
+
+    base_mock = MagicMock()
+    req_client_a = MagicMock()
+    req_client_b = MagicMock()
+
+    with patch.object(Config, "SUPABASE_URL", "https://example.supabase.co"), \
+         patch.object(Config, "SUPABASE_KEY", "eyJ.anon.key"), \
+         patch.object(Config, "SUPABASE_SERVICE_ROLE_KEY", ""), \
+         patch("services.supabase_client._get_base_client", return_value=base_mock), \
+         patch("services.supabase_client.create_client", side_effect=[req_client_a, req_client_b]):
+
+        with app_module.app.test_request_context("/api/applications"):
+            g.user_token = "token-user-a"
+            c1 = supabase_client.get_supabase()
+            c1_again = supabase_client.get_supabase()
+            assert c1 is req_client_a
+            assert c1_again is req_client_a
+            req_client_a.postgrest.auth.assert_called_once_with("token-user-a")
+
+        with app_module.app.test_request_context("/api/applications"):
+            g.user_token = "token-user-b"
+            c2 = supabase_client.get_supabase()
+            assert c2 is req_client_b
+            req_client_b.postgrest.auth.assert_called_once_with("token-user-b")
+
+        # Shared base client's postgrest auth was never mutated
+        assert not base_mock.postgrest.auth.called
+
+    print("test_supabase_client_thread_isolation PASSED")
+
+
 if __name__ == "__main__":
     test_applications_crud()
     test_missing_auth_header_rejected()
@@ -532,11 +743,15 @@ if __name__ == "__main__":
     test_skill_gaps_aggregates_and_ranks_missing_keywords()
     test_interview_503_when_groq_key_missing()
     test_application_extended_fields()
-    test_interview_sessions_list()
-    test_matching_stopword_filtering()
+    test_application_validation_and_partial_column_fallback()
+    test_interview_sessions_list_and_guards()
+    test_matching_stopword_filtering_and_short_tech_tokens()
+    test_match_returns_matched_keywords_and_ats_export()
     test_peer_profile_and_discovery()
     test_jd_scrape()
+    test_jd_scrape_ssrf_blocked()
+    test_resume_upload_pdf_validation()
     test_resume_optimize()
     test_application_analytics()
+    test_supabase_client_thread_isolation()
     print("ALL TESTS PASSED")
-

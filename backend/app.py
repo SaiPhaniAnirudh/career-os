@@ -6,7 +6,7 @@ from flask_cors import CORS
 
 from config import Config
 from services.errors import register_error_handlers
-from services.supabase_client import get_supabase
+from services.supabase_client import get_supabase, close_request_supabase
 from routes.applications import applications_bp
 from routes.matching import matching_bp
 from routes.interview import interview_bp
@@ -16,6 +16,8 @@ from routes.peers import peers_bp
 
 def create_app():
     app = Flask(__name__)
+    app.config["MAX_CONTENT_LENGTH"] = Config.MAX_UPLOAD_BYTES
+
     default_origins = "http://localhost:5173,http://127.0.0.1:5173,https://career-os-two-woad.vercel.app"
     origins = [
         o.strip()
@@ -25,6 +27,14 @@ def create_app():
     CORS(app, origins=origins, supports_credentials=True)
 
     register_error_handlers(app)
+    app.teardown_appcontext(close_request_supabase)
+
+    @app.after_request
+    def apply_security_headers(response):
+        response.headers.setdefault("X-Content-Type-Options", "nosniff")
+        response.headers.setdefault("X-Frame-Options", "DENY")
+        response.headers.setdefault("Referrer-Policy", "strict-origin-when-cross-origin")
+        return response
 
     app.register_blueprint(applications_bp)
     app.register_blueprint(matching_bp)
@@ -42,14 +52,16 @@ def create_app():
                 # Run lightweight query to touch Supabase and keep the project active
                 sb.table("applications").select("id").limit(1).execute()
                 db_status = "active"
-            except Exception as e:
-                db_status = f"error: {e}"
+            except Exception as exc:
+                app.logger.warning("Health check DB ping failed: %s", exc)
+                db_status = "error"
 
         return jsonify({
             "status": "ok",
             "version": "v2-deployed",
             "render": "awake",
             "supabase": db_status,
+            "ai_configured": bool(Config.GROQ_API_KEY),
             "timestamp": datetime.now(timezone.utc).isoformat(),
         })
 

@@ -1,13 +1,27 @@
 // ─── Career OS: Matcher Page ───
-import { uploadResume, uploadResumeText, submitJD, scrapeJD, optimizeResumeBullets, runMatch, generateCoverLetter } from '../api.js';
+import {
+  uploadResume,
+  uploadResumeText,
+  submitJD,
+  scrapeJD,
+  optimizeResumeBullets,
+  runMatch,
+  generateCoverLetter,
+  listResumes,
+  listJDs,
+  buildATSResume,
+  createApplication,
+} from '../api.js';
 import { showToast } from '../components/toast.js';
 import { showModal } from '../components/modal.js';
+import { escapeHtml, escapeAttr, safeHttpUrl, formatShortDate, copyToClipboard, downloadTextFile } from '../utils/sanitize.js';
 
-export function renderMatcher(container) {
+export async function renderMatcher(container) {
   let resumeId = null;
   let jdId = null;
   let resumeReady = false;
   let jdReady = false;
+  let scrapedMeta = { title: '', url: '' };
 
   container.innerHTML = `
     <div class="page-header">
@@ -15,15 +29,44 @@ export function renderMatcher(container) {
       <p>See how well your resume matches a job description and optimize bullet points with AI</p>
     </div>
 
+    <div class="stepper" id="matcher-stepper">
+      <div class="stepper-step active" id="step-resume">
+        <span class="stepper-num">1</span>
+        <div>
+          <div style="font-weight:600;color:var(--text-primary)">Upload Resume</div>
+          <div style="font-size:11px">PDF, pasted text, or saved</div>
+        </div>
+      </div>
+      <div class="stepper-step" id="step-jd">
+        <span class="stepper-num">2</span>
+        <div>
+          <div style="font-weight:600;color:var(--text-primary)">Add Job Description</div>
+          <div style="font-size:11px">Paste, URL scrape, or saved</div>
+        </div>
+      </div>
+      <div class="stepper-step" id="step-match">
+        <span class="stepper-num">3</span>
+        <div>
+          <div style="font-weight:600;color:var(--text-primary)">Analyze &amp; Optimize</div>
+          <div style="font-size:11px">Score, bullets, cover letter &amp; ATS</div>
+        </div>
+      </div>
+    </div>
+
     <div class="matcher-panels">
       <!-- Resume Panel -->
       <div class="glass-card-static matcher-panel">
-        <h3>📄 Your Resume</h3>
+        <div style="display:flex;justify-content:space-between;align-items:center;gap:var(--space-2);margin-bottom:var(--space-3);flex-wrap:wrap">
+          <h3 style="margin:0">📄 Your Resume</h3>
+          <select class="input" id="saved-resumes-select" style="display:none;font-size:var(--text-xs);padding:4px 28px 4px 8px;width:auto;max-width:210px" aria-label="Load saved resume">
+            <option value="">Load saved resume...</option>
+          </select>
+        </div>
 
         <div class="matcher-upload-area" id="resume-upload-area">
           <div class="matcher-upload-icon">📤</div>
           <div><strong>Drop your PDF here</strong> or click to browse</div>
-          <div style="font-size:var(--text-xs);color:var(--text-tertiary);margin-top:var(--space-2)">PDF files only</div>
+          <div style="font-size:var(--text-xs);color:var(--text-tertiary);margin-top:var(--space-2)">PDF files up to 5 MB</div>
           <input type="file" id="resume-file-input" accept=".pdf" style="display:none">
         </div>
 
@@ -33,18 +76,23 @@ export function renderMatcher(container) {
 
         <textarea class="input" id="resume-text" rows="6"
           placeholder="Paste your resume text here..."></textarea>
-        <button class="btn btn-secondary btn-sm" id="resume-text-btn" style="margin-top:var(--space-3)">
+        <button type="button" class="btn btn-secondary btn-sm" id="resume-text-btn" style="margin-top:var(--space-3)">
           Upload Text
         </button>
       </div>
 
       <!-- JD Panel with Tabs -->
       <div class="glass-card-static matcher-panel">
-        <div style="display:flex;justify-content:space-between;align-items:center;margin-bottom:var(--space-3)">
+        <div style="display:flex;justify-content:space-between;align-items:center;margin-bottom:var(--space-3);flex-wrap:wrap;gap:var(--space-2)">
           <h3 style="margin:0">📝 Job Description</h3>
-          <div style="display:flex;gap:4px;background:var(--bg-input);padding:3px;border-radius:var(--radius-md);border:1px solid var(--border-subtle)">
-            <button class="btn btn-ghost btn-sm" id="jd-tab-paste" type="button" style="padding:2px 10px;font-size:var(--text-xs);background:var(--accent-glow);color:var(--accent-solid)">Paste</button>
-            <button class="btn btn-ghost btn-sm" id="jd-tab-url" type="button" style="padding:2px 10px;font-size:var(--text-xs)">🔗 Import URL</button>
+          <div style="display:flex;gap:var(--space-2);align-items:center;flex-wrap:wrap">
+            <select class="input" id="saved-jds-select" style="display:none;font-size:var(--text-xs);padding:4px 28px 4px 8px;width:auto;max-width:190px" aria-label="Load saved job description">
+              <option value="">Load saved JD...</option>
+            </select>
+            <div style="display:flex;gap:4px;background:var(--bg-input);padding:3px;border-radius:var(--radius-md);border:1px solid var(--border-subtle)">
+              <button class="btn btn-ghost btn-sm" id="jd-tab-paste" type="button" style="padding:2px 10px;font-size:var(--text-xs);background:var(--accent-glow);color:var(--accent-solid)">Paste</button>
+              <button class="btn btn-ghost btn-sm" id="jd-tab-url" type="button" style="padding:2px 10px;font-size:var(--text-xs)">🔗 Import URL</button>
+            </div>
           </div>
         </div>
 
@@ -52,7 +100,7 @@ export function renderMatcher(container) {
         <div id="jd-paste-section">
           <textarea class="input" id="jd-text" rows="11"
             placeholder="Paste the job description here...&#10;&#10;Include the full posting — requirements, responsibilities, qualifications..."></textarea>
-          <button class="btn btn-secondary btn-sm" id="jd-submit-btn" style="margin-top:var(--space-3)">
+          <button type="button" class="btn btn-secondary btn-sm" id="jd-submit-btn" style="margin-top:var(--space-3)">
             Submit JD
           </button>
         </div>
@@ -60,13 +108,13 @@ export function renderMatcher(container) {
         <!-- URL Scraper section -->
         <div id="jd-url-section" style="display:none">
           <p style="font-size:var(--text-xs);color:var(--text-secondary);margin-bottom:var(--space-3);line-height:var(--leading-relaxed)">
-            Directly ingest any job posting from LinkedIn, Greenhouse, Lever, Workday, or company careers sites. Our parser automatically extracts core technical requirements.
+            Directly ingest public job postings from Greenhouse, Lever, Ashby, Workday, or company careers pages.
           </p>
           <div class="input-group">
             <input class="input" id="jd-url-input" type="url" placeholder="https://boards.greenhouse.io/company/jobs/12345" />
           </div>
-          <button class="btn btn-primary btn-sm" id="jd-scrape-btn" style="margin-top:var(--space-3)">
-            ⚡ Fetch & Scrape Job
+          <button type="button" class="btn btn-primary btn-sm" id="jd-scrape-btn" style="margin-top:var(--space-3)">
+            ⚡ Fetch &amp; Scrape Job
           </button>
           <div id="jd-scrape-status" style="margin-top:var(--space-3);display:none;font-size:var(--text-xs);padding:var(--space-3);background:var(--bg-input);border-radius:var(--radius-md);border-left:3px solid var(--accent-solid)">
           </div>
@@ -75,7 +123,7 @@ export function renderMatcher(container) {
     </div>
 
     <div style="text-align:center;margin-bottom:var(--space-6)">
-      <button class="btn btn-primary btn-lg" id="run-match-btn" disabled>
+      <button type="button" class="btn btn-primary btn-lg" id="run-match-btn" disabled>
         🎯 Run Match Analysis
       </button>
       <p id="match-status" style="font-size:var(--text-sm);color:var(--text-tertiary);margin-top:var(--space-2)">
@@ -90,11 +138,61 @@ export function renderMatcher(container) {
   const fileInput = container.querySelector('#resume-file-input');
   const matchBtn = container.querySelector('#run-match-btn');
   const statusEl = container.querySelector('#match-status');
+  const resumeTextEl = container.querySelector('#resume-text');
+  const jdTextEl = container.querySelector('#jd-text');
+  const savedResumesSel = container.querySelector('#saved-resumes-select');
+  const savedJdsSel = container.querySelector('#saved-jds-select');
 
-  // File upload click
+  // Populate saved resumes & JDs non-blockingly
+  let savedResumes = [];
+  let savedJds = [];
+  Promise.allSettled([listResumes(), listJDs()]).then(([resRes, jdRes]) => {
+    if (resRes.status === 'fulfilled' && Array.isArray(resRes.value) && resRes.value.length > 0) {
+      savedResumes = resRes.value;
+      savedResumesSel.style.display = '';
+      savedResumesSel.innerHTML = '<option value="">Load saved resume...</option>' + savedResumes.map((r, i) => {
+        const preview = (r.raw_text || '').split('\n')[0].trim().slice(0, 28) || `Resume #${i + 1}`;
+        return `<option value="${escapeAttr(r.id)}">${escapeHtml(formatShortDate(r.created_at))} — ${escapeHtml(preview)}</option>`;
+      }).join('');
+    }
+    if (jdRes.status === 'fulfilled' && Array.isArray(jdRes.value) && jdRes.value.length > 0) {
+      savedJds = jdRes.value;
+      savedJdsSel.style.display = '';
+      savedJdsSel.innerHTML = '<option value="">Load saved JD...</option>' + savedJds.map((j, i) => {
+        const preview = (j.raw_text || '').split('\n')[0].trim().slice(0, 28) || `JD #${i + 1}`;
+        return `<option value="${escapeAttr(j.id)}">${escapeHtml(formatShortDate(j.created_at))} — ${escapeHtml(preview)}</option>`;
+      }).join('');
+    }
+  });
+
+  savedResumesSel?.addEventListener('change', () => {
+    const selected = savedResumes.find(r => r.id === savedResumesSel.value);
+    if (!selected) return;
+    resumeId = selected.id;
+    resumeReady = true;
+    resumeTextEl.value = selected.raw_text || '';
+    uploadArea.classList.add('has-file');
+    uploadArea.innerHTML = `
+      <div class="matcher-upload-icon">✅</div>
+      <div><strong>Saved resume loaded</strong> (${(selected.parsed_skills || []).length} skills)</div>
+    `;
+    updateMatchButton();
+    showToast('Saved resume loaded', 'success');
+  });
+
+  savedJdsSel?.addEventListener('change', () => {
+    const selected = savedJds.find(j => j.id === savedJdsSel.value);
+    if (!selected) return;
+    jdId = selected.id;
+    jdReady = true;
+    jdTextEl.value = selected.raw_text || '';
+    scrapedMeta = { title: '', url: '' };
+    updateMatchButton();
+    showToast('Saved job description loaded', 'success');
+  });
+
   uploadArea.addEventListener('click', () => fileInput.click());
 
-  // File drag-and-drop
   uploadArea.addEventListener('dragover', (e) => {
     e.preventDefault();
     uploadArea.style.borderColor = 'var(--accent-solid)';
@@ -109,14 +207,12 @@ export function renderMatcher(container) {
     if (file) handleFileUpload(file);
   });
 
-  // File input change
   fileInput.addEventListener('change', () => {
     if (fileInput.files[0]) handleFileUpload(fileInput.files[0]);
   });
 
-  // Resume text upload
   container.querySelector('#resume-text-btn').addEventListener('click', async () => {
-    const text = container.querySelector('#resume-text').value.trim();
+    const text = resumeTextEl.value.trim();
     if (!text) {
       showToast('Please paste your resume text', 'warning');
       return;
@@ -128,7 +224,7 @@ export function renderMatcher(container) {
       uploadArea.classList.add('has-file');
       uploadArea.innerHTML = `
         <div class="matcher-upload-icon">✅</div>
-        <div><strong>Resume uploaded</strong> (text)</div>
+        <div><strong>Resume uploaded</strong> (${(res.parsed_skills || []).length} skills extracted)</div>
       `;
       updateMatchButton();
       showToast('Resume uploaded successfully', 'success');
@@ -137,7 +233,6 @@ export function renderMatcher(container) {
     }
   });
 
-  // JD tabs
   const tabPaste = container.querySelector('#jd-tab-paste');
   const tabUrl = container.querySelector('#jd-tab-url');
   const pasteSec = container.querySelector('#jd-paste-section');
@@ -164,9 +259,8 @@ export function renderMatcher(container) {
     urlSec.style.display = 'block';
   });
 
-  // JD submit (text)
   container.querySelector('#jd-submit-btn').addEventListener('click', async () => {
-    const text = container.querySelector('#jd-text').value.trim();
+    const text = jdTextEl.value.trim();
     if (!text) {
       showToast('Please paste the job description', 'warning');
       return;
@@ -175,6 +269,7 @@ export function renderMatcher(container) {
       const res = await submitJD(text);
       jdId = res.id;
       jdReady = true;
+      scrapedMeta = { title: '', url: '' };
       updateMatchButton();
       showToast('Job description saved', 'success');
     } catch (err) {
@@ -182,11 +277,10 @@ export function renderMatcher(container) {
     }
   });
 
-  // JD scrape (URL)
   scrapeBtn.addEventListener('click', async () => {
     const url = urlInput.value.trim();
-    if (!url) {
-      showToast('Please enter a valid job URL', 'warning');
+    if (!url || !safeHttpUrl(url)) {
+      showToast('Please enter a valid http:// or https:// job URL', 'warning');
       return;
     }
     scrapeBtn.disabled = true;
@@ -195,24 +289,24 @@ export function renderMatcher(container) {
       const res = await scrapeJD(url);
       jdId = res.id;
       jdReady = true;
+      scrapedMeta = { title: res.title || '', url: res.source_url || url };
       updateMatchButton();
       scrapeStatus.style.display = 'block';
       scrapeStatus.innerHTML = `
         <strong style="color:var(--success)">✅ Scraped successfully!</strong><br>
-        <strong>Title:</strong> ${res.title || 'Job Posting'}<br>
+        <strong>Title:</strong> ${escapeHtml(res.title || 'Job Posting')}<br>
         <span style="color:var(--text-tertiary)">Extracted ${res.parsed_requirements?.length || 0} requirements.</span>
       `;
-      container.querySelector('#jd-text').value = res.raw_text;
+      jdTextEl.value = res.raw_text;
       showToast('Job description scraped and ready!', 'success');
     } catch (err) {
       showToast(err.message, 'error');
     } finally {
       scrapeBtn.disabled = false;
-      scrapeBtn.innerHTML = '⚡ Fetch & Scrape Job';
+      scrapeBtn.innerHTML = '⚡ Fetch &amp; Scrape Job';
     }
   });
 
-  // Run match
   matchBtn.addEventListener('click', async () => {
     if (!resumeId || !jdId) return;
     matchBtn.disabled = true;
@@ -220,7 +314,8 @@ export function renderMatcher(container) {
 
     try {
       const result = await runMatch(resumeId, jdId);
-      renderMatchResult(container, result, resumeId, jdId);
+      container.querySelector('#step-match')?.classList.add('done');
+      renderMatchResult(container, result, resumeId, jdId, scrapedMeta, jdTextEl.value.trim());
       showToast('Match analysis complete!', 'success');
     } catch (err) {
       showToast(err.message, 'error');
@@ -237,8 +332,8 @@ export function renderMatcher(container) {
     }
 
     uploadArea.innerHTML = `
-      <div class="spinner"></div>
-      <div style="margin-top:var(--space-2)">Uploading ${file.name}...</div>
+      <div class="spinner" style="margin:0 auto"></div>
+      <div style="margin-top:var(--space-2)">Uploading ${escapeHtml(file.name)}...</div>
     `;
 
     try {
@@ -247,43 +342,58 @@ export function renderMatcher(container) {
       const res = await uploadResume(formData);
       resumeId = res.id;
       resumeReady = true;
+      if (res.raw_text) resumeTextEl.value = res.raw_text;
       uploadArea.classList.add('has-file');
       uploadArea.innerHTML = `
         <div class="matcher-upload-icon">✅</div>
-        <div><strong>${file.name}</strong> uploaded</div>
+        <div><strong>${escapeHtml(file.name)}</strong> uploaded (${(res.parsed_skills || []).length} skills)</div>
       `;
       updateMatchButton();
       showToast('Resume uploaded successfully', 'success');
     } catch (err) {
       showToast(err.message, 'error');
+      uploadArea.classList.remove('has-file');
       uploadArea.innerHTML = `
         <div class="matcher-upload-icon">📤</div>
         <div><strong>Drop your PDF here</strong> or click to browse</div>
+        <div style="font-size:var(--text-xs);color:var(--text-tertiary);margin-top:var(--space-2)">PDF files up to 5 MB</div>
       `;
     }
   }
 
   function updateMatchButton() {
     matchBtn.disabled = !(resumeReady && jdReady);
+    const stepResume = container.querySelector('#step-resume');
+    const stepJd = container.querySelector('#step-jd');
+    const stepMatch = container.querySelector('#step-match');
+
+    stepResume?.classList.toggle('done', resumeReady);
+    stepResume?.classList.toggle('active', !resumeReady);
+    stepJd?.classList.toggle('done', jdReady);
+    stepJd?.classList.toggle('active', resumeReady && !jdReady);
+    stepMatch?.classList.toggle('active', resumeReady && jdReady);
+
     if (resumeReady && jdReady) {
       statusEl.textContent = 'Ready to analyze!';
       statusEl.style.color = 'var(--success)';
     } else if (resumeReady) {
-      statusEl.textContent = 'Now paste or scrape a job description';
+      statusEl.textContent = 'Now paste, load, or scrape a job description';
+      statusEl.style.color = 'var(--text-tertiary)';
     } else if (jdReady) {
-      statusEl.textContent = 'Now upload your resume';
+      statusEl.textContent = 'Now upload or load your resume';
+      statusEl.style.color = 'var(--text-tertiary)';
     }
   }
 }
 
-function renderMatchResult(container, result, resumeId, jdId) {
+function renderMatchResult(container, result, resumeId, jdId, scrapedMeta, jdText) {
   const resultEl = container.querySelector('#match-result');
   const score = result.match_score || 0;
+  const matched = result.matched_keywords || [];
   const missing = result.missing_keywords || [];
   const suggestions = result.suggestions || [];
 
-  // Calculate circumference for the ring
-  const circumference = 2 * Math.PI * 54; // r=54
+  const circumference = 2 * Math.PI * 54;
   const offset = circumference - (score / 100) * circumference;
 
   let scoreColor = 'var(--danger)';
@@ -295,17 +405,20 @@ function renderMatchResult(container, result, resumeId, jdId) {
       <div style="display:flex;justify-content:space-between;align-items:center;margin-bottom:var(--space-4);flex-wrap:wrap;gap:var(--space-3)">
         <h3 style="margin:0">Match Results</h3>
         <div style="display:flex;gap:var(--space-2);flex-wrap:wrap">
-          <button class="btn btn-primary btn-sm" id="optimize-bullets-btn">
+          <button type="button" class="btn btn-primary btn-sm" id="optimize-bullets-btn">
             ✨ AI Bullet Optimizer
           </button>
-          <button class="btn btn-secondary btn-sm" id="cover-letter-btn">
+          <button type="button" class="btn btn-secondary btn-sm" id="cover-letter-btn">
             📜 AI Cover Letter
           </button>
-          <button class="btn btn-secondary btn-sm" id="export-resume-btn">
+          <button type="button" class="btn btn-secondary btn-sm" id="export-resume-btn">
             📄 Export ATS Resume
           </button>
-          <button class="btn btn-secondary btn-sm" id="export-match-btn">
-            📥 Export Report
+          <button type="button" class="btn btn-secondary btn-sm" id="track-app-btn">
+            📋 Save to Applications
+          </button>
+          <button type="button" class="btn btn-ghost btn-sm" id="export-match-btn">
+            📥 Report
           </button>
         </div>
       </div>
@@ -336,20 +449,29 @@ function renderMatchResult(container, result, resumeId, jdId) {
           </h4>
           <p style="color:var(--text-secondary);font-size:var(--text-sm)">
             ${score >= 70
-              ? 'Your resume aligns well with this role. Fine-tune the missing areas below.'
+              ? 'Your resume aligns well with this role. Fine-tune the remaining keywords below.'
               : score >= 40
-                ? 'There\'s overlap, but several key areas need attention.'
-                : 'Consider tailoring your resume more specifically to this role.'
+                ? 'There is solid overlap, and optimizing a few key skills will lift your score.'
+                : 'Consider tailoring your summary and experience bullets specifically to this posting.'
             }
           </p>
         </div>
       </div>
 
+      ${matched.length > 0 ? `
+        <div style="margin-top:var(--space-4)">
+          <h4 style="margin-bottom:var(--space-2)">Matched Keywords (${matched.length})</h4>
+          <div class="matcher-keywords">
+            ${matched.slice(0, 30).map(kw => `<span class="keyword-tag keyword-match">${escapeHtml(kw)}</span>`).join('')}
+          </div>
+        </div>
+      ` : ''}
+
       ${missing.length > 0 ? `
         <div style="margin-top:var(--space-4)">
-          <h4 style="margin-bottom:var(--space-3)">Missing Keywords</h4>
+          <h4 style="margin-bottom:var(--space-2)">Missing Keywords (${missing.length})</h4>
           <div class="matcher-keywords">
-            ${missing.map(kw => `<span class="keyword-tag keyword-missing">${kw}</span>`).join('')}
+            ${missing.map(kw => `<span class="keyword-tag keyword-missing">${escapeHtml(kw)}</span>`).join('')}
           </div>
         </div>
       ` : ''}
@@ -358,7 +480,7 @@ function renderMatchResult(container, result, resumeId, jdId) {
         <div style="margin-top:var(--space-4)">
           <h4 style="margin-bottom:var(--space-3)">💡 Suggestions</h4>
           <ul style="color:var(--text-secondary);font-size:var(--text-sm);padding-left:var(--space-5);display:flex;flex-direction:column;gap:var(--space-2)">
-            ${suggestions.map(s => `<li>${s}</li>`).join('')}
+            ${suggestions.map(s => `<li>${escapeHtml(s)}</li>`).join('')}
           </ul>
         </div>
       ` : ''}
@@ -374,43 +496,103 @@ function renderMatchResult(container, result, resumeId, jdId) {
   });
 
   resultEl.querySelector('#cover-letter-btn')?.addEventListener('click', () => {
-    showCoverLetterModal(resumeId, jdId, missing);
+    showCoverLetterModal(resumeId, jdId, scrapedMeta);
   });
 
   resultEl.querySelector('#export-resume-btn')?.addEventListener('click', () => {
     showATSResumeModal(resumeId, jdId, missing);
   });
+
+  resultEl.querySelector('#track-app-btn')?.addEventListener('click', () => {
+    showQuickTrackModal(scrapedMeta, jdText, score);
+  });
+}
+
+function showQuickTrackModal(scrapedMeta, jdText, score) {
+  let guessedRole = '';
+  let guessedCompany = '';
+  if (scrapedMeta?.title) {
+    const parts = scrapedMeta.title.split(/\s+at\s+|\s+-\s+|\s+\|\s+/i);
+    guessedRole = (parts[0] || '').trim();
+    guessedCompany = (parts[1] || '').trim();
+  }
+
+  const modal = showModal({
+    title: '📋 Save Job to Applications Board',
+    confirmText: 'Save Application',
+    bodyHTML: `
+      <div class="input-group">
+        <label for="quick-app-company">Company *</label>
+        <input class="input" id="quick-app-company" value="${escapeAttr(guessedCompany)}" placeholder="e.g. Stripe, Google...">
+      </div>
+      <div class="input-group">
+        <label for="quick-app-role">Role *</label>
+        <input class="input" id="quick-app-role" value="${escapeAttr(guessedRole)}" placeholder="e.g. Backend Software Engineer">
+      </div>
+      <div class="input-group">
+        <label for="quick-app-url">Job URL</label>
+        <input type="url" class="input" id="quick-app-url" value="${escapeAttr(scrapedMeta?.url || '')}" placeholder="https://...">
+      </div>
+      <div class="input-group">
+        <label for="quick-app-notes">Notes</label>
+        <textarea class="input" id="quick-app-notes" rows="3">Match score: ${score}%\n\n${escapeHtml((jdText || '').slice(0, 600))}</textarea>
+      </div>
+    `,
+    onConfirm: async (close) => {
+      const company = modal.body.querySelector('#quick-app-company').value.trim();
+      const role = modal.body.querySelector('#quick-app-role').value.trim();
+      const url = modal.body.querySelector('#quick-app-url').value.trim();
+      const notes = modal.body.querySelector('#quick-app-notes').value.trim();
+
+      if (!company || !role) {
+        showToast('Company and Role are required', 'warning');
+        return;
+      }
+      if (url && !safeHttpUrl(url)) {
+        showToast('Job URL must begin with http:// or https://', 'warning');
+        return;
+      }
+
+      try {
+        await createApplication({ company, role, url: url || null, notes: notes || null, stage: 'applied' });
+        showToast(`Saved ${company} — ${role} to Applications!`, 'success');
+        close();
+      } catch (err) {
+        showToast(err.message, 'error');
+      }
+    },
+  });
 }
 
 function showBulletOptimizerModal(resumeId, jdId, missingKeywords) {
-  const modalClose = showModal({
+  const modal = showModal({
     title: '✨ AI Resume Bullet Optimizer (Google XYZ & STAR)',
     confirmText: 'Done',
     cancelText: 'Close',
     onConfirm: (close) => close(),
     bodyHTML: `
-      <div style="display:flex;flex-direction:column;gap:var(--space-4);min-width:320px;max-width:680px">
+      <div style="display:flex;flex-direction:column;gap:var(--space-4);min-width:280px;max-width:680px">
         <div style="font-size:var(--text-sm);color:var(--text-secondary);line-height:var(--leading-relaxed)">
-          Rewrites resume bullets using the <strong>Google XYZ framework</strong> <em>("Accomplished [X] as measured by [Y], by doing [Z]")</em> and <strong>STAR</strong> to maximize recruiter response rates while weaving in target missing skills.
+          Rewrites resume bullets using the <strong>Google XYZ framework</strong> <em>("Accomplished [X] as measured by [Y], by doing [Z]")</em> and <strong>STAR</strong> to maximize recruiter response rates.
         </div>
 
         <div style="display:flex;justify-content:space-between;align-items:center;gap:var(--space-2);flex-wrap:wrap">
           <div style="font-size:var(--text-xs);color:var(--text-tertiary)">
-            Target skills: <strong>${(missingKeywords.slice(0, 6).join(', ')) || 'Core competencies'}</strong>
+            Target skills: <strong>${escapeHtml(missingKeywords.slice(0, 6).join(', ') || 'Core competencies')}</strong>
           </div>
-          <button class="btn btn-secondary btn-sm" id="modal-refresh-btn">
+          <button type="button" class="btn btn-secondary btn-sm" id="modal-refresh-btn">
             🔄 Refresh Bullets
           </button>
         </div>
 
         <!-- Custom single bullet input -->
         <div style="background:var(--bg-input);padding:var(--space-3);border-radius:var(--radius-lg);border:1px solid var(--border-subtle)">
-          <label style="font-size:var(--text-xs);font-weight:var(--weight-semibold);color:var(--text-primary);display:block;margin-bottom:var(--space-1)">
+          <label for="custom-bullet-input" style="font-size:var(--text-xs);font-weight:var(--weight-semibold);color:var(--text-primary);display:block;margin-bottom:var(--space-1)">
             Rewrite a Custom Bullet:
           </label>
           <div style="display:flex;gap:var(--space-2)">
             <input class="input" id="custom-bullet-input" placeholder="e.g. Worked on database migration and API performance" style="font-size:var(--text-xs);flex:1" />
-            <button class="btn btn-primary btn-sm" id="custom-bullet-btn" style="flex-shrink:0">Rewrite</button>
+            <button type="button" class="btn btn-primary btn-sm" id="custom-bullet-btn" style="flex-shrink:0">Rewrite</button>
           </div>
         </div>
 
@@ -424,7 +606,7 @@ function showBulletOptimizerModal(resumeId, jdId, missingKeywords) {
     `,
   });
 
-  const modalBody = document.getElementById('modal-body');
+  const modalBody = modal.body;
   const listContainer = modalBody.querySelector('#optimizer-list-container');
   const refreshBtn = modalBody.querySelector('#modal-refresh-btn');
   const customInput = modalBody.querySelector('#custom-bullet-input');
@@ -449,11 +631,11 @@ function showBulletOptimizerModal(resumeId, jdId, missingKeywords) {
       listContainer.innerHTML = `
         <div class="empty-state" style="padding:var(--space-4)">
           <div class="empty-state-icon">⚠️</div>
-          <p style="color:var(--danger)">${err.message}</p>
-          <button class="btn btn-secondary btn-sm" id="retry-opt-btn" style="margin-top:var(--space-2)">Try Again</button>
+          <p style="color:var(--danger)">${escapeHtml(err.message)}</p>
+          <button type="button" class="btn btn-secondary btn-sm" id="retry-opt-btn" style="margin-top:var(--space-2)">Try Again</button>
         </div>
       `;
-      listContainer.querySelector('#retry-opt-btn')?.addEventListener('click', () => loadOptimizations());
+      listContainer.querySelector('#retry-opt-btn')?.addEventListener('click', () => loadOptimizations(bulletText));
     }
   }
 
@@ -468,46 +650,46 @@ function showBulletOptimizerModal(resumeId, jdId, missingKeywords) {
       return;
     }
 
-    listContainer.innerHTML = items.map((item) => `
+    listContainer.innerHTML = items.map((item, idx) => `
       <div class="optimizer-card">
-        <div style="display:flex;justify-content:space-between;align-items:center;gap:var(--space-2)">
+        <div style="display:flex;justify-content:space-between;align-items:center;gap:var(--space-2);flex-wrap:wrap">
           <span class="framework-badge ${item.framework === 'STAR' ? 'framework-badge-star' : 'framework-badge-xyz'}">
-            ${item.framework || 'Google XYZ'}
+            ${escapeHtml(item.framework || 'Google XYZ')}
           </span>
-          ${item.metric_suggestion ? `<span class="metric-badge">📊 ${item.metric_suggestion}</span>` : ''}
+          ${item.metric_suggestion ? `<span class="metric-badge">📊 ${escapeHtml(item.metric_suggestion)}</span>` : ''}
         </div>
 
         <div>
           <div style="font-size:var(--text-xs);color:var(--text-tertiary);margin-bottom:2px">Original:</div>
-          <div class="bullet-original">${item.original || 'Original bullet'}</div>
+          <div class="bullet-original">${escapeHtml(item.original || 'Original bullet')}</div>
         </div>
 
         <div>
           <div style="font-size:var(--text-xs);color:var(--accent-solid);margin-bottom:2px;font-weight:var(--weight-semibold)">✨ Optimized:</div>
-          <div class="bullet-optimized">${item.optimized}</div>
+          <div class="bullet-optimized">${escapeHtml(item.optimized || '')}</div>
         </div>
 
-        ${(item.keywords_added && item.keywords_added.length > 0) ? `
+        ${(Array.isArray(item.keywords_added) && item.keywords_added.length > 0) ? `
           <div class="bullet-tags">
             <span style="font-size:var(--text-xs);color:var(--text-tertiary)">Target skills integrated:</span>
-            ${item.keywords_added.map(kw => `<span class="keyword-tag keyword-matched" style="font-size:11px;padding:2px 8px">${kw}</span>`).join('')}
+            ${item.keywords_added.map(kw => `<span class="keyword-tag keyword-matched" style="font-size:11px;padding:2px 8px">${escapeHtml(kw)}</span>`).join('')}
           </div>
         ` : ''}
 
         <div style="display:flex;justify-content:space-between;align-items:center;margin-top:var(--space-1);flex-wrap:wrap;gap:var(--space-2)">
-          <span style="font-size:var(--text-xs);color:var(--text-tertiary);font-style:italic;max-width:70%">${item.explanation || ''}</span>
-          <button class="btn btn-secondary btn-sm copy-bullet-btn" data-text="${encodeURIComponent(item.optimized)}">
+          <span style="font-size:var(--text-xs);color:var(--text-tertiary);font-style:italic;max-width:70%">${escapeHtml(item.explanation || '')}</span>
+          <button type="button" class="btn btn-secondary btn-sm copy-bullet-btn" data-idx="${idx}">
             📋 Copy
           </button>
         </div>
       </div>
     `).join('');
 
-    // Attach copy listeners
     listContainer.querySelectorAll('.copy-bullet-btn').forEach(btn => {
-      btn.addEventListener('click', () => {
-        const text = decodeURIComponent(btn.dataset.text);
-        navigator.clipboard.writeText(text);
+      btn.addEventListener('click', async () => {
+        const item = items[Number(btn.dataset.idx)];
+        const text = item?.optimized || '';
+        await copyToClipboard(text);
         const prev = btn.innerHTML;
         btn.innerHTML = '✅ Copied!';
         setTimeout(() => { btn.innerHTML = prev; }, 1800);
@@ -516,7 +698,6 @@ function showBulletOptimizerModal(resumeId, jdId, missingKeywords) {
     });
   }
 
-  // Event handlers
   refreshBtn?.addEventListener('click', () => loadOptimizations());
 
   customBtn?.addEventListener('click', () => {
@@ -528,12 +709,12 @@ function showBulletOptimizerModal(resumeId, jdId, missingKeywords) {
     loadOptimizations(text);
   });
 
-  // Initial load
   loadOptimizations();
 }
 
 function downloadMatchReport(result) {
   const dateStr = new Date().toISOString().split('T')[0];
+  const matchedList = (result.matched_keywords || []).map(k => `- ${k}`).join('\n') || '- N/A';
   const missingList = (result.missing_keywords || []).map(k => `- ${k}`).join('\n') || '- None';
   const suggList = (result.suggestions || []).map(s => `- ${s}`).join('\n') || '- None';
 
@@ -544,61 +725,64 @@ Date: ${new Date().toLocaleString()}
 - **Overall Match Score:** ${result.match_score || 0}%
 - **Readiness Rating:** ${(result.match_score || 0) >= 70 ? 'Strong Match' : (result.match_score || 0) >= 40 ? 'Decent Match' : 'Needs Optimization'}
 
+## Matched Keywords & Skills
+${matchedList}
+
 ## Missing Keywords & Skills
 ${missingList}
 
-## AI Recommendations
+## Recommendations
 ${suggList}
 
 ---
 *Report generated by Career OS.*
 `;
 
-  const blob = new Blob([md], { type: 'text/markdown;charset=utf-8;' });
-  const url = URL.createObjectURL(blob);
-  const a = document.createElement('a');
-  a.href = url;
-  a.download = `career-os-match-report-${dateStr}.md`;
-  a.click();
-  URL.revokeObjectURL(url);
+  downloadTextFile(`career-os-match-report-${dateStr}.md`, md, 'text/markdown;charset=utf-8;');
 }
 
-function showCoverLetterModal(resumeId, jdId, missingKeywords = []) {
-  let generatedLetter = '';
+function showCoverLetterModal(resumeId, jdId, scrapedMeta = {}) {
+  let prefillCompany = '';
+  let prefillRole = '';
+  if (scrapedMeta?.title) {
+    const parts = scrapedMeta.title.split(/\s+at\s+|\s+-\s+|\s+\|\s+/i);
+    prefillRole = (parts[0] || '').trim();
+    prefillCompany = (parts[1] || '').trim();
+  }
 
-  showModal({
+  const modal = showModal({
     title: '📜 AI Tailored Cover Letter Generator',
     confirmText: 'Done',
     cancelText: 'Close',
     onConfirm: (close) => close(),
     bodyHTML: `
-      <div style="display:flex;flex-direction:column;gap:var(--space-4);min-width:320px;max-width:720px">
+      <div style="display:flex;flex-direction:column;gap:var(--space-4);min-width:280px;max-width:720px">
         <p style="font-size:var(--text-sm);color:var(--text-secondary);margin:0;line-height:var(--leading-relaxed)">
           Generate a compelling, 3–4 paragraph cover letter tying accomplishments from your resume to this specific job description.
         </p>
 
-        <div style="display:grid;grid-template-columns:1fr 1fr 1fr;gap:var(--space-3)">
+        <div class="grid-3">
           <div class="input-group">
             <label for="cl-company" style="font-size:var(--text-xs)">Target Company</label>
-            <input class="input" id="cl-company" placeholder="e.g. Google, Stripe" style="font-size:var(--text-xs);padding:var(--space-2)">
+            <input class="input" id="cl-company" value="${escapeAttr(prefillCompany)}" placeholder="e.g. Google, Stripe" style="font-size:var(--text-xs);padding:var(--space-2)">
           </div>
           <div class="input-group">
             <label for="cl-role" style="font-size:var(--text-xs)">Target Role</label>
-            <input class="input" id="cl-role" placeholder="e.g. Full Stack Engineer" style="font-size:var(--text-xs);padding:var(--space-2)">
+            <input class="input" id="cl-role" value="${escapeAttr(prefillRole)}" placeholder="e.g. Full Stack Engineer" style="font-size:var(--text-xs);padding:var(--space-2)">
           </div>
           <div class="input-group">
             <label for="cl-tone" style="font-size:var(--text-xs)">Letter Tone</label>
             <select class="input" id="cl-tone" style="font-size:var(--text-xs);padding:var(--space-2)">
-              <option value="confident" selected>Confident & Results-Driven</option>
-              <option value="enthusiastic">Enthusiastic & Mission-Driven</option>
-              <option value="executive">Executive & Strategic</option>
-              <option value="technical">Deeply Technical & Analytical</option>
-              <option value="concise">Direct & Punchy</option>
+              <option value="confident" selected>Confident &amp; Results-Driven</option>
+              <option value="enthusiastic">Enthusiastic &amp; Mission-Driven</option>
+              <option value="executive">Executive &amp; Strategic</option>
+              <option value="technical">Deeply Technical &amp; Analytical</option>
+              <option value="concise">Direct &amp; Punchy</option>
             </select>
           </div>
         </div>
 
-        <button class="btn btn-primary btn-sm" id="generate-cl-btn" style="width:100%;justify-content:center">
+        <button type="button" class="btn btn-primary btn-sm" id="generate-cl-btn" style="width:100%;justify-content:center">
           ⚡ Generate Tailored Cover Letter
         </button>
 
@@ -607,19 +791,19 @@ function showCoverLetterModal(resumeId, jdId, missingKeywords = []) {
           <div style="font-size:var(--text-xs);color:var(--text-secondary)">Crafting tailored cover letter with Groq AI...</div>
         </div>
 
-        <div id="cl-result-section" style="display:none;display:flex;flex-direction:column;gap:var(--space-3)">
+        <div id="cl-result-section" style="display:none;flex-direction:column;gap:var(--space-3)">
           <div style="display:flex;justify-content:space-between;align-items:center;flex-wrap:wrap;gap:var(--space-2)">
-            <label style="font-size:var(--text-xs);font-weight:var(--weight-semibold);color:var(--text-primary)">
+            <label for="cl-textarea" style="font-size:var(--text-xs);font-weight:var(--weight-semibold);color:var(--text-primary)">
               Editable Cover Letter Draft:
             </label>
             <div style="display:flex;gap:var(--space-2)">
-              <button class="btn btn-ghost btn-sm" id="copy-cl-btn" style="font-size:var(--text-xs);padding:2px 8px">
+              <button type="button" class="btn btn-ghost btn-sm" id="copy-cl-btn" style="font-size:var(--text-xs);padding:2px 8px">
                 📋 Copy
               </button>
-              <button class="btn btn-ghost btn-sm" id="download-cl-btn" style="font-size:var(--text-xs);padding:2px 8px">
+              <button type="button" class="btn btn-ghost btn-sm" id="download-cl-btn" style="font-size:var(--text-xs);padding:2px 8px">
                 📥 Download .txt
               </button>
-              <button class="btn btn-secondary btn-sm" id="print-cl-btn" style="font-size:var(--text-xs);padding:2px 8px">
+              <button type="button" class="btn btn-secondary btn-sm" id="print-cl-btn" style="font-size:var(--text-xs);padding:2px 8px">
                 🖨️ Print / PDF
               </button>
             </div>
@@ -630,7 +814,7 @@ function showCoverLetterModal(resumeId, jdId, missingKeywords = []) {
     `,
   });
 
-  const modalBody = document.getElementById('modal-body');
+  const modalBody = modal.body;
   const generateBtn = modalBody.querySelector('#generate-cl-btn');
   const loadingEl = modalBody.querySelector('#cl-loading');
   const resultSection = modalBody.querySelector('#cl-result-section');
@@ -656,8 +840,7 @@ function showCoverLetterModal(resumeId, jdId, missingKeywords = []) {
         role,
         tone,
       });
-      generatedLetter = res.cover_letter || '';
-      textarea.value = generatedLetter;
+      textarea.value = res.cover_letter || '';
       resultSection.style.display = 'flex';
       showToast('Cover letter generated!', 'success');
     } catch (err) {
@@ -668,29 +851,27 @@ function showCoverLetterModal(resumeId, jdId, missingKeywords = []) {
     }
   });
 
-  copyBtn?.addEventListener('click', () => {
+  copyBtn?.addEventListener('click', async () => {
     const text = textarea.value.trim();
     if (!text) return;
-    navigator.clipboard.writeText(text);
+    await copyToClipboard(text);
     showToast('Cover letter copied to clipboard!', 'success');
   });
 
   downloadBtn?.addEventListener('click', () => {
     const text = textarea.value.trim();
     if (!text) return;
-    const blob = new Blob([text], { type: 'text/plain;charset=utf-8;' });
-    const url = URL.createObjectURL(blob);
-    const a = document.createElement('a');
-    a.href = url;
-    a.download = `cover-letter-${new Date().toISOString().split('T')[0]}.txt`;
-    a.click();
-    URL.revokeObjectURL(url);
+    downloadTextFile(`cover-letter-${new Date().toISOString().split('T')[0]}.txt`, text);
   });
 
   printBtn?.addEventListener('click', () => {
     const text = textarea.value.trim();
     if (!text) return;
     const printWindow = window.open('', '_blank');
+    if (!printWindow) {
+      showToast('Pop-up blocked — allow pop-ups to print PDF.', 'warning');
+      return;
+    }
     printWindow.document.write(`
       <!DOCTYPE html>
       <html>
@@ -709,93 +890,162 @@ function showCoverLetterModal(resumeId, jdId, missingKeywords = []) {
   });
 }
 
-function showATSResumeModal(resumeId, jdId, missingKeywords = []) {
-  showModal({
+async function showATSResumeModal(resumeId, jdId, missingKeywords = []) {
+  const modal = showModal({
     title: '📄 ATS-Optimized Resume Exporter',
     confirmText: 'Done',
     cancelText: 'Close',
     onConfirm: (close) => close(),
     bodyHTML: `
-      <div style="display:flex;flex-direction:column;gap:var(--space-4);min-width:320px;max-width:760px">
-        <div style="display:flex;justify-content:space-between;align-items:center;flex-wrap:wrap;gap:var(--space-2)">
-          <div style="font-size:var(--text-xs);color:var(--text-secondary)">
-            ATS-friendly single-column layout optimized for parsing systems (Workday, Greenhouse, Lever).
-          </div>
-          <div style="display:flex;gap:var(--space-2)">
-            <button class="btn btn-secondary btn-sm" id="ats-download-md-btn" style="font-size:var(--text-xs)">
-              📥 Download .md
-            </button>
-            <button class="btn btn-primary btn-sm" id="ats-print-btn" style="font-size:var(--text-xs)">
-              🖨️ Print / Save as PDF
-            </button>
-          </div>
+      <div style="display:flex;flex-direction:column;gap:var(--space-4);min-width:280px;max-width:760px">
+        <div id="ats-loading" style="text-align:center;padding:var(--space-6)">
+          <div class="spinner" style="margin:0 auto var(--space-3)"></div>
+          <p style="color:var(--text-secondary);font-size:var(--text-sm)">Building ATS-ready layout from your resume...</p>
         </div>
-
-        <div id="ats-resume-sheet" class="printable-area" style="background:#ffffff;color:#111827;padding:32px;border-radius:var(--radius-md);border:1px solid var(--border-subtle);font-family:-apple-system, BlinkMacSystemFont, 'Segoe UI', Roboto, Helvetica, sans-serif;font-size:13px;line-height:1.5">
-          <div style="text-align:center;border-bottom:2px solid #1f2937;padding-bottom:12px;margin-bottom:16px">
-            <h2 style="margin:0 0 4px;font-size:22px;letter-spacing:-0.5px;color:#111827">CANDIDATE NAME</h2>
-            <div style="font-size:12px;color:#4b5563">
-              Full Stack Engineer • city, country • candidate@email.com • linkedin.com/in/profile • github.com/username
-            </div>
-          </div>
-
-          <div style="margin-bottom:16px">
-            <div style="font-weight:700;font-size:14px;text-transform:uppercase;letter-spacing:0.5px;border-bottom:1px solid #e5e7eb;padding-bottom:2px;margin-bottom:6px;color:#1f2937">
-              Professional Summary
-            </div>
-            <p style="margin:0;font-size:12.5px;color:#374151">
-              Results-driven software engineer with extensive experience designing, building, and deploying scalable distributed web applications, robust REST APIs, and event-driven architectures. Proven track record of improving latency by 35% and accelerating deployment cycles using modern CI/CD and cloud microservices.
-            </p>
-          </div>
-
-          <div style="margin-bottom:16px">
-            <div style="font-weight:700;font-size:14px;text-transform:uppercase;letter-spacing:0.5px;border-bottom:1px solid #e5e7eb;padding-bottom:2px;margin-bottom:6px;color:#1f2937">
-              Core Technical Competencies
-            </div>
-            <div style="font-size:12.5px;color:#374151;display:flex;flex-wrap:wrap;gap:6px">
-              ${(missingKeywords.slice(0, 10).map(k => `<span style="background:#f3f4f6;padding:2px 8px;border-radius:4px;border:1px solid #e5e7eb;font-weight:500">${k}</span>`).join('')) || '<span style="background:#f3f4f6;padding:2px 8px;border-radius:4px">Python, JavaScript, React, SQL, Cloud Architecture</span>'}
-            </div>
-          </div>
-
-          <div style="margin-bottom:16px">
-            <div style="font-weight:700;font-size:14px;text-transform:uppercase;letter-spacing:0.5px;border-bottom:1px solid #e5e7eb;padding-bottom:2px;margin-bottom:6px;color:#1f2937">
-              Professional Experience & Projects
-            </div>
-            <div style="margin-bottom:12px">
-              <div style="display:flex;justify-content:space-between;font-weight:600;font-size:13px;color:#111827">
-                <span>Senior Software Engineer — Tech Systems Corp</span>
-                <span style="color:#6b7280;font-weight:normal;font-size:12px">2023 – Present</span>
-              </div>
-              <ul style="margin:4px 0 0;padding-left:18px;color:#374151;font-size:12.5px;display:flex;flex-direction:column;gap:3px">
-                <li>Architected and migrated high-traffic core microservices, increasing throughput by 42% and slashing p99 latency from 450ms to 95ms.</li>
-                <li>Spearheaded containerization strategy utilizing Docker and Kubernetes, reducing build deployment times by 65%.</li>
-                <li>Collaborated across product and infrastructure teams to deliver high-availability distributed data pipelines processing 10M+ daily events.</li>
-              </ul>
-            </div>
-          </div>
-
-          <div>
-            <div style="font-weight:700;font-size:14px;text-transform:uppercase;letter-spacing:0.5px;border-bottom:1px solid #e5e7eb;padding-bottom:2px;margin-bottom:6px;color:#1f2937">
-              Education & Certifications
-            </div>
-            <div style="display:flex;justify-content:space-between;font-size:12.5px;color:#374151">
-              <span><strong>Bachelor of Science in Computer Science</strong> — University</span>
-              <span style="color:#6b7280">Graduated with Honors</span>
-            </div>
-          </div>
-        </div>
+        <div id="ats-body" style="display:none;flex-direction:column;gap:var(--space-3)"></div>
       </div>
     `,
   });
 
-  const modalBody = document.getElementById('modal-body');
-  const printBtn = modalBody.querySelector('#ats-print-btn');
-  const downloadMdBtn = modalBody.querySelector('#ats-download-md-btn');
+  const modalContent = modal.overlay.querySelector('.modal-content');
+  if (modalContent) {
+    modalContent.style.maxWidth = '820px';
+  }
 
-  printBtn?.addEventListener('click', () => {
-    const sheet = modalBody.querySelector('#ats-resume-sheet');
+  const loadingEl = modal.body.querySelector('#ats-loading');
+  const bodyEl = modal.body.querySelector('#ats-body');
+
+  let doc;
+  try {
+    doc = await buildATSResume({ resumeId, jdId });
+  } catch (err) {
+    showToast(err.message, 'error');
+    doc = {
+      name: 'Your Name',
+      contact: 'email@example.com • linkedin.com/in/profile',
+      summary: 'Tailored professional summary.',
+      skills: missingKeywords.slice(0, 10),
+      experience_bullets: [],
+      education: '',
+    };
+  }
+
+  loadingEl.style.display = 'none';
+  bodyEl.style.display = 'flex';
+
+  const bulletsText = (doc.experience_bullets || []).join('\n');
+  const skillsText = (doc.skills || []).join(', ');
+
+  bodyEl.innerHTML = `
+    <div style="display:flex;justify-content:space-between;align-items:center;flex-wrap:wrap;gap:var(--space-2)">
+      <span style="font-size:var(--text-xs);color:var(--text-secondary)">
+        Single-column ATS layout (${doc.ai_enhanced ? 'AI-tailored from your resume' : 'Extracted from your resume'}). Edit fields below before exporting.
+      </span>
+      <div style="display:flex;gap:var(--space-2)">
+        <button type="button" class="btn btn-secondary btn-sm" id="ats-download-md-btn" style="font-size:var(--text-xs)">
+          📥 Download .md
+        </button>
+        <button type="button" class="btn btn-primary btn-sm" id="ats-print-btn" style="font-size:var(--text-xs)">
+          🖨️ Print / Save as PDF
+        </button>
+      </div>
+    </div>
+
+    <div class="grid-2">
+      <div class="input-group">
+        <label for="ats-name" style="font-size:var(--text-xs)">Full Name</label>
+        <input class="input" id="ats-name" value="${escapeAttr(doc.name || '')}" style="font-size:var(--text-xs);padding:var(--space-2)">
+      </div>
+      <div class="input-group">
+        <label for="ats-contact" style="font-size:var(--text-xs)">Contact Line</label>
+        <input class="input" id="ats-contact" value="${escapeAttr(doc.contact || '')}" style="font-size:var(--text-xs);padding:var(--space-2)">
+      </div>
+    </div>
+
+    <div class="input-group">
+      <label for="ats-summary" style="font-size:var(--text-xs)">Professional Summary</label>
+      <textarea class="input" id="ats-summary" rows="2" style="font-size:var(--text-xs);min-height:60px">${escapeHtml(doc.summary || '')}</textarea>
+    </div>
+
+    <div class="input-group">
+      <label for="ats-skills" style="font-size:var(--text-xs)">Core Skills (comma-separated)</label>
+      <input class="input" id="ats-skills" value="${escapeAttr(skillsText)}" style="font-size:var(--text-xs);padding:var(--space-2)">
+    </div>
+
+    <div class="input-group">
+      <label for="ats-bullets" style="font-size:var(--text-xs)">Experience Bullets (one per line)</label>
+      <textarea class="input" id="ats-bullets" rows="5" style="font-size:var(--text-xs)">${escapeHtml(bulletsText)}</textarea>
+    </div>
+
+    <div class="input-group">
+      <label for="ats-edu" style="font-size:var(--text-xs)">Education</label>
+      <input class="input" id="ats-edu" value="${escapeAttr(doc.education || '')}" placeholder="e.g. B.S. in Computer Science" style="font-size:var(--text-xs);padding:var(--space-2)">
+    </div>
+
+    <div id="ats-preview-sheet" style="background:#ffffff;color:#111827;padding:24px;border-radius:var(--radius-md);border:1px solid var(--border-subtle);font-family:-apple-system,BlinkMacSystemFont,'Segoe UI',Roboto,sans-serif;font-size:12.5px;line-height:1.5"></div>
+  `;
+
+  function getEditedDoc() {
+    return {
+      name: bodyEl.querySelector('#ats-name').value.trim() || 'Candidate',
+      contact: bodyEl.querySelector('#ats-contact').value.trim(),
+      summary: bodyEl.querySelector('#ats-summary').value.trim(),
+      skills: bodyEl.querySelector('#ats-skills').value.split(',').map(s => s.trim()).filter(Boolean),
+      bullets: bodyEl.querySelector('#ats-bullets').value.split('\n').map(b => b.replace(/^[•\-*]\s*/, '').trim()).filter(Boolean),
+      education: bodyEl.querySelector('#ats-edu').value.trim(),
+    };
+  }
+
+  function renderPreview() {
+    const d = getEditedDoc();
+    const sheet = bodyEl.querySelector('#ats-preview-sheet');
+    sheet.innerHTML = `
+      <div style="text-align:center;border-bottom:2px solid #1f2937;padding-bottom:10px;margin-bottom:14px">
+        <h2 style="margin:0 0 4px;font-size:20px;color:#111827">${escapeHtml(d.name)}</h2>
+        ${d.contact ? `<div style="font-size:11.5px;color:#4b5563">${escapeHtml(d.contact)}</div>` : ''}
+      </div>
+      ${d.summary ? `
+        <div style="margin-bottom:12px">
+          <div style="font-weight:700;font-size:12.5px;text-transform:uppercase;border-bottom:1px solid #e5e7eb;padding-bottom:2px;margin-bottom:4px;color:#1f2937">Professional Summary</div>
+          <p style="margin:0;color:#374151">${escapeHtml(d.summary)}</p>
+        </div>
+      ` : ''}
+      ${d.skills.length > 0 ? `
+        <div style="margin-bottom:12px">
+          <div style="font-weight:700;font-size:12.5px;text-transform:uppercase;border-bottom:1px solid #e5e7eb;padding-bottom:2px;margin-bottom:4px;color:#1f2937">Core Competencies</div>
+          <p style="margin:0;color:#374151">${d.skills.map(escapeHtml).join(' • ')}</p>
+        </div>
+      ` : ''}
+      ${d.bullets.length > 0 ? `
+        <div style="margin-bottom:12px">
+          <div style="font-weight:700;font-size:12.5px;text-transform:uppercase;border-bottom:1px solid #e5e7eb;padding-bottom:2px;margin-bottom:4px;color:#1f2937">Experience Highlights</div>
+          <ul style="margin:4px 0 0;padding-left:18px;color:#374151">
+            ${d.bullets.map(b => `<li>${escapeHtml(b)}</li>`).join('')}
+          </ul>
+        </div>
+      ` : ''}
+      ${d.education ? `
+        <div>
+          <div style="font-weight:700;font-size:12.5px;text-transform:uppercase;border-bottom:1px solid #e5e7eb;padding-bottom:2px;margin-bottom:4px;color:#1f2937">Education</div>
+          <p style="margin:0;color:#374151">${escapeHtml(d.education)}</p>
+        </div>
+      ` : ''}
+    `;
+  }
+
+  ['#ats-name', '#ats-contact', '#ats-summary', '#ats-skills', '#ats-bullets', '#ats-edu'].forEach(sel => {
+    bodyEl.querySelector(sel)?.addEventListener('input', renderPreview);
+  });
+  renderPreview();
+
+  bodyEl.querySelector('#ats-print-btn')?.addEventListener('click', () => {
+    const sheet = bodyEl.querySelector('#ats-preview-sheet');
     if (!sheet) return;
     const printWindow = window.open('', '_blank');
+    if (!printWindow) {
+      showToast('Pop-up blocked — allow pop-ups to print PDF.', 'warning');
+      return;
+    }
     printWindow.document.write(`
       <!DOCTYPE html>
       <html>
@@ -814,31 +1064,19 @@ function showATSResumeModal(resumeId, jdId, missingKeywords = []) {
     setTimeout(() => { printWindow.print(); }, 250);
   });
 
-  downloadMdBtn?.addEventListener('click', () => {
-    const md = `# CANDIDATE NAME
-Full Stack Engineer • candidate@email.com
+  bodyEl.querySelector('#ats-download-md-btn')?.addEventListener('click', () => {
+    const d = getEditedDoc();
+    const md = [
+      `# ${d.name}`,
+      d.contact || '',
+      '',
+      d.summary ? `## Professional Summary\n${d.summary}\n` : '',
+      d.skills.length ? `## Core Competencies\n${d.skills.map(s => `- ${s}`).join('\n')}\n` : '',
+      d.bullets.length ? `## Experience Highlights\n${d.bullets.map(b => `- ${b}`).join('\n')}\n` : '',
+      d.education ? `## Education\n${d.education}\n` : '',
+    ].filter(Boolean).join('\n');
 
-## Professional Summary
-Results-driven software engineer with extensive experience designing, building, and deploying scalable distributed web applications, robust REST APIs, and event-driven architectures.
-
-## Core Technical Competencies
-${(missingKeywords.slice(0, 10).map(k => `- ${k}`).join('\n')) || '- Full Stack Engineering\n- REST APIs\n- Cloud Architecture'}
-
-## Professional Experience
-### Senior Software Engineer — Tech Systems Corp (2023 – Present)
-- Architected and migrated high-traffic core microservices, increasing throughput by 42%.
-- Spearheaded containerization strategy utilizing Docker, reducing build deployment times by 65%.
-
-## Education
-Bachelor of Science in Computer Science
-`;
-    const blob = new Blob([md], { type: 'text/markdown;charset=utf-8;' });
-    const url = URL.createObjectURL(blob);
-    const a = document.createElement('a');
-    a.href = url;
-    a.download = `ats-resume-${new Date().toISOString().split('T')[0]}.md`;
-    a.click();
-    URL.revokeObjectURL(url);
+    downloadTextFile(`ats-resume-${new Date().toISOString().split('T')[0]}.md`, md, 'text/markdown;charset=utf-8;');
+    showToast('ATS Resume downloaded as Markdown!', 'success');
   });
 }
-

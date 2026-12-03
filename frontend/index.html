@@ -26,19 +26,24 @@
   <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin />
 </head>
 <body>
+  <noscript>
+    <div style="padding:2rem;text-align:center;color:#f0f0f5;background:#0a0a0f;font-family:sans-serif">
+      Career OS requires JavaScript to run. Please enable JavaScript in your browser settings.
+    </div>
+  </noscript>
   <div id="app">
     <!-- Sidebar (hidden on login page) -->
     <aside class="sidebar" id="sidebar" style="display:none"></aside>
     <div class="sidebar-overlay" id="sidebar-overlay"></div>
 
     <!-- Mobile nav bar -->
-    <div class="mobile-nav" id="mobile-nav" style="display:none">
-      <button class="mobile-nav-toggle" id="mobile-nav-toggle">☰</button>
+    <header class="mobile-nav" id="mobile-nav" style="display:none">
+      <button type="button" class="mobile-nav-toggle" id="mobile-nav-toggle" aria-label="Open navigation menu">☰</button>
       <div class="sidebar-logo" style="border:none;padding:0;margin-left:var(--space-3)">
         <div class="sidebar-logo-icon" style="width:28px;height:28px;font-size:var(--text-xs)">C</div>
         <span style="font-size:var(--text-base)">Career OS</span>
       </div>
-    </div>
+    </header>
 
     <!-- Main content area (router renders pages here) -->
     <main id="app-main"></main>

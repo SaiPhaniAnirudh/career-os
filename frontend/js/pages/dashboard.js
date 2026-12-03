@@ -1,45 +1,57 @@
 // ─── Career OS: Dashboard Page ───
 import { listApplications, getSkillGaps } from '../api.js';
+import { getUserDisplayName } from '../auth.js';
+import { store } from '../state.js';
 import { navigate } from '../router.js';
 import { showToast } from '../components/toast.js';
+import { escapeHtml, formatShortDate } from '../utils/sanitize.js';
 
 export async function renderDashboard(container) {
+  const displayName = getUserDisplayName(store.get('user'));
+
   container.innerHTML = `
     <div class="page-header">
-      <h1>Dashboard</h1>
-      <p>Your career journey at a glance</p>
+      <h1>Welcome back, ${escapeHtml(displayName)}</h1>
+      <p>Your career command center at a glance</p>
     </div>
+
+    <div id="dashboard-followups-alert" style="display:none;margin-bottom:var(--space-6)"></div>
 
     <div class="dashboard-grid" id="dashboard-stats">
       ${skeletonCards(4)}
     </div>
 
+    <div class="glass-card-static" id="dashboard-pipeline-card" style="display:none;padding:var(--space-5);margin-bottom:var(--space-6)"></div>
+
     <div class="quick-actions" id="dashboard-actions">
-      <div class="glass-card quick-action" data-action="applications">
+      <div class="glass-card quick-action" data-action="applications" role="button" tabindex="0">
         <div class="quick-action-icon">📋</div>
         <div class="quick-action-title">Track Application</div>
         <div class="quick-action-desc">Add a new job application to your board</div>
       </div>
-      <div class="glass-card quick-action" data-action="analytics">
+      <div class="glass-card quick-action" data-action="analytics" role="button" tabindex="0">
         <div class="quick-action-icon">📈</div>
         <div class="quick-action-title">Conversion Funnel</div>
         <div class="quick-action-desc">Analyze pipeline conversion and stage drop-offs</div>
       </div>
-      <div class="glass-card quick-action" data-action="matcher">
+      <div class="glass-card quick-action" data-action="matcher" role="button" tabindex="0">
         <div class="quick-action-icon">🎯</div>
-        <div class="quick-action-title">Match & Optimize</div>
+        <div class="quick-action-title">Match &amp; Optimize</div>
         <div class="quick-action-desc">Match resume and rewrite bullets with AI</div>
       </div>
-      <div class="glass-card quick-action" data-action="interview">
+      <div class="glass-card quick-action" data-action="interview" role="button" tabindex="0">
         <div class="quick-action-icon">🎤</div>
         <div class="quick-action-title">Mock Interview</div>
         <div class="quick-action-desc">Practice with AI voice and instant feedback</div>
       </div>
     </div>
 
-    <div style="display:grid;grid-template-columns:repeat(auto-fit, minmax(320px, 1fr));gap:var(--space-6);margin-top:var(--space-8)">
+    <div style="display:grid;grid-template-columns:repeat(auto-fit, minmax(300px, 1fr));gap:var(--space-6);margin-top:var(--space-8)">
       <div class="dashboard-activity glass-card-static" id="dashboard-activity">
-        <h3>Recent Activity</h3>
+        <div style="display:flex;justify-content:space-between;align-items:center;margin-bottom:var(--space-3)">
+          <h3 style="margin:0">Recent Activity</h3>
+          <a href="#/applications" style="font-size:var(--text-xs);color:var(--accent-solid)">Open Board →</a>
+        </div>
         <div id="activity-list">
           <div class="skeleton skeleton-text" style="width:90%"></div>
           <div class="skeleton skeleton-text" style="width:70%"></div>
@@ -61,25 +73,30 @@ export async function renderDashboard(container) {
     </div>
   `;
 
-  // Quick action navigation
   container.querySelectorAll('.quick-action').forEach(el => {
-    el.addEventListener('click', () => {
-      const action = el.dataset.action;
-      navigate(`/${action}`);
+    const go = () => navigate(`/${el.dataset.action}`);
+    el.addEventListener('click', go);
+    el.addEventListener('keydown', (e) => {
+      if (e.key === 'Enter' || e.key === ' ') {
+        e.preventDefault();
+        go();
+      }
     });
   });
 
-  // Load real data in parallel
   const [appsRes, gapsRes] = await Promise.allSettled([
     listApplications(),
     getSkillGaps(),
   ]);
 
   if (appsRes.status === 'fulfilled') {
-    renderStats(container, appsRes.value);
-    renderActivity(container, appsRes.value);
+    const apps = appsRes.value || [];
+    renderStats(container, apps);
+    renderPipelineBar(container, apps);
+    renderFollowupAlert(container, apps);
+    renderActivity(container, apps);
   } else {
-    showToast(appsRes.reason.message, 'error');
+    showToast(appsRes.reason?.message || 'Failed to load dashboard data.', 'error');
     renderStats(container, []);
     renderActivity(container, []);
   }
@@ -91,12 +108,47 @@ export async function renderDashboard(container) {
   }
 }
 
+function renderFollowupAlert(container, apps) {
+  const alertEl = container.querySelector('#dashboard-followups-alert');
+  if (!alertEl) return;
+
+  const todayStr = new Date().toISOString().split('T')[0];
+  const due = apps.filter(
+    a => a.follow_up_date && a.follow_up_date <= todayStr && !['rejected', 'withdrawn'].includes(a.stage)
+  );
+  if (due.length === 0) {
+    alertEl.style.display = 'none';
+    return;
+  }
+
+  const overdueCount = due.filter(a => a.follow_up_date < todayStr).length;
+  const companies = due.slice(0, 3).map(a => escapeHtml(a.company)).join(', ');
+
+  alertEl.style.display = 'block';
+  alertEl.innerHTML = `
+    <div class="glass-card" style="padding:var(--space-4) var(--space-5);border-left:4px solid ${overdueCount > 0 ? 'var(--danger)' : 'var(--warning)'};display:flex;justify-content:space-between;align-items:center;flex-wrap:wrap;gap:var(--space-3)">
+      <div>
+        <strong style="color:var(--text-primary)">
+          ${overdueCount > 0 ? '⚠️ Follow-up Reminders Overdue' : '🔔 Follow-ups Due Today'} (${due.length})
+        </strong>
+        <p style="font-size:var(--text-xs);color:var(--text-secondary);margin-top:2px">
+          Active applications awaiting check-in: ${companies}${due.length > 3 ? ` +${due.length - 3} more` : ''}.
+        </p>
+      </div>
+      <a class="btn btn-secondary btn-sm" href="#/applications">Review Follow-ups →</a>
+    </div>
+  `;
+}
+
 function renderStats(container, apps) {
   const total = apps.length;
   const stages = {};
   apps.forEach(a => {
     stages[a.stage] = (stages[a.stage] || 0) + 1;
   });
+
+  const progressedCount = (stages.screening || 0) + (stages.interview || 0) + (stages.offer || 0);
+  const responseRate = total > 0 ? Math.round((progressedCount / total) * 100) : 0;
 
   const statsEl = container.querySelector('#dashboard-stats');
   if (!statsEl) return;
@@ -129,8 +181,53 @@ function renderStats(container, apps) {
       <div class="dashboard-stat-header">
         <div class="dashboard-stat-icon" style="background:rgba(167,139,250,0.1);color:#a78bfa">📊</div>
       </div>
-      <div class="stat-value">${total > 0 ? Math.round(((stages.interview || 0) + (stages.offer || 0)) / total * 100) : 0}%</div>
+      <div class="stat-value">${responseRate}%</div>
       <div class="stat-label">Response Rate</div>
+    </div>
+  `;
+}
+
+function renderPipelineBar(container, apps) {
+  const card = container.querySelector('#dashboard-pipeline-card');
+  if (!card || !apps || apps.length === 0) return;
+
+  const stages = [
+    { key: 'applied', label: 'Applied', color: 'var(--stage-applied)' },
+    { key: 'screening', label: 'Screening', color: 'var(--stage-screening)' },
+    { key: 'interview', label: 'Interview', color: 'var(--stage-interview)' },
+    { key: 'offer', label: 'Offer', color: 'var(--stage-offer)' },
+    { key: 'rejected', label: 'Rejected', color: 'var(--stage-rejected)' },
+    { key: 'withdrawn', label: 'Withdrawn', color: 'var(--stage-withdrawn)' },
+  ];
+
+  const counts = {};
+  apps.forEach(a => {
+    const s = a.stage || 'applied';
+    counts[s] = (counts[s] || 0) + 1;
+  });
+
+  const nonZero = stages.filter(s => (counts[s.key] || 0) > 0);
+  if (nonZero.length === 0) return;
+
+  card.style.display = 'block';
+  card.innerHTML = `
+    <div style="display:flex;justify-content:space-between;align-items:center;margin-bottom:var(--space-3);flex-wrap:wrap;gap:var(--space-2)">
+      <h3 style="margin:0;font-size:var(--text-base)">Pipeline Stage Breakdown</h3>
+      <a href="#/analytics" style="font-size:var(--text-xs);color:var(--accent-solid)">View Funnel →</a>
+    </div>
+    <div class="pipeline-bar">
+      ${nonZero.map(s => {
+        const pct = ((counts[s.key] / apps.length) * 100).toFixed(1);
+        return `<div class="pipeline-segment" title="${s.label}: ${counts[s.key]} (${pct}%)" style="width:${pct}%;background:${s.color}"></div>`;
+      }).join('')}
+    </div>
+    <div class="pipeline-legend">
+      ${nonZero.map(s => `
+        <span class="pipeline-legend-item">
+          <span class="pipeline-legend-dot" style="background:${s.color}"></span>
+          <span>${s.label}: <strong>${counts[s.key]}</strong></span>
+        </span>
+      `).join('')}
     </div>
   `;
 }
@@ -150,17 +247,17 @@ function renderActivity(container, apps) {
   }
 
   activityEl.innerHTML = recent.map(app => {
-    const date = new Date(app.created_at).toLocaleDateString('en-US', {
-      month: 'short', day: 'numeric',
-    });
-    const stageColor = `var(--stage-${app.stage})`;
+    const date = formatShortDate(app.created_at);
+    const stageKey = ['applied', 'screening', 'interview', 'offer', 'rejected', 'withdrawn'].includes(app.stage)
+      ? app.stage
+      : 'applied';
 
     return `
       <div class="activity-item">
-        <div class="activity-dot" style="background:${stageColor}"></div>
+        <div class="activity-dot" style="background:var(--stage-${stageKey})"></div>
         <div>
-          <div><strong>${app.company}</strong> — ${app.role}</div>
-          <div class="activity-time">${date} · ${app.stage}</div>
+          <div><strong>${escapeHtml(app.company)}</strong> — ${escapeHtml(app.role)}</div>
+          <div class="activity-time">${escapeHtml(date)} · ${escapeHtml(app.stage || 'applied')}</div>
         </div>
       </div>
     `;
@@ -184,15 +281,15 @@ function renderSkillGapsSummary(container, data) {
   summaryEl.innerHTML = `
     <div style="display:flex;flex-direction:column;gap:var(--space-2)">
       ${gaps.map((g, idx) => `
-        <div style="display:flex;justify-content:space-between;align-items:center;padding:var(--space-2) var(--space-3);background:rgba(255,255,255,0.02);border-radius:var(--radius-md)">
+        <a href="#/interview?topic=${encodeURIComponent(g.skill)}" style="display:flex;justify-content:space-between;align-items:center;padding:var(--space-2) var(--space-3);background:rgba(255,255,255,0.02);border:1px solid var(--border-subtle);border-radius:var(--radius-md);color:inherit;text-decoration:none" title="Click to practice ${escapeHtml(g.skill)} in Mock Interview">
           <div style="display:flex;align-items:center;gap:var(--space-2)">
             <span style="font-size:var(--text-xs);color:var(--text-tertiary);font-family:var(--font-mono)">#${idx + 1}</span>
-            <span style="font-size:var(--text-sm);font-weight:var(--weight-medium);text-transform:capitalize">${g.skill}</span>
+            <span style="font-size:var(--text-sm);font-weight:var(--weight-medium);text-transform:capitalize;color:var(--text-primary)">${escapeHtml(g.skill)}</span>
           </div>
           <span style="font-size:var(--text-xs);color:var(--danger);background:var(--danger-bg);padding:2px 8px;border-radius:var(--radius-full)">
             Missing ${g.times_missing}x
           </span>
-        </div>
+        </a>
       `).join('')}
     </div>
   `;

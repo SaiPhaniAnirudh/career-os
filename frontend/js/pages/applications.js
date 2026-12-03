@@ -2,6 +2,7 @@
 import { listApplications, createApplication, updateApplication, deleteApplication, generateCoverLetter } from '../api.js';
 import { showToast } from '../components/toast.js';
 import { showModal } from '../components/modal.js';
+import { escapeHtml, escapeAttr, safeHttpUrl, formatShortDate, copyToClipboard, downloadTextFile } from '../utils/sanitize.js';
 
 const STAGES = ['applied', 'screening', 'interview', 'offer', 'rejected', 'withdrawn'];
 
@@ -17,27 +18,62 @@ const STAGE_COLORS = {
 export async function renderApplications(container) {
   let apps = [];
   let filterFollowupOnly = false;
+  let searchQuery = '';
+
+  const rerender = () => {
+    renderBoard(container, apps, { filterFollowupOnly, searchQuery, onStageChange: moveStage });
+    updateFollowupBadge(container, apps);
+  };
+
+  async function moveStage(appId, targetStage) {
+    const app = apps.find(a => a.id === appId);
+    if (!app || app.stage === targetStage) return;
+
+    const prevStage = app.stage;
+    app.stage = targetStage;
+    rerender();
+
+    try {
+      const updated = await updateApplication(appId, { stage: targetStage });
+      Object.assign(app, updated);
+      rerender();
+      showToast(`Moved to ${targetStage}`, 'success');
+    } catch (err) {
+      app.stage = prevStage;
+      rerender();
+      showToast(err.message, 'error');
+    }
+  }
 
   container.innerHTML = `
-    <div class="applications-header" style="display:flex;justify-content:space-between;align-items:center;flex-wrap:wrap;gap:var(--space-3);margin-bottom:var(--space-6)">
+    <div class="applications-header">
       <div class="page-header" style="margin-bottom:0">
         <h1>Applications</h1>
         <p>Track your job applications, activity timeline, and follow-up deadlines</p>
       </div>
       <div style="display:flex;gap:var(--space-2);flex-wrap:wrap;align-items:center">
-        <button class="btn btn-ghost btn-sm" id="clipper-btn" title="1-Click Web Clipper for LinkedIn, Greenhouse, and Indeed">
+        <button type="button" class="btn btn-ghost btn-sm" id="export-csv-btn" title="Export applications to CSV">
+          📥 Export CSV
+        </button>
+        <button type="button" class="btn btn-ghost btn-sm" id="clipper-btn" title="1-Click Web Clipper for LinkedIn, Greenhouse, and Indeed">
           📎 Web Clipper
         </button>
-        <button class="btn btn-ghost btn-sm" id="filter-followup-btn">
+        <button type="button" class="btn btn-ghost btn-sm" id="filter-followup-btn">
           🔔 Follow-ups <span id="followup-badge" style="display:none;background:var(--warning);color:#000;font-size:10px;padding:1px 6px;border-radius:10px;font-weight:700">0</span>
         </button>
-        <button class="btn btn-primary" id="add-app-btn">+ New Application</button>
+        <button type="button" class="btn btn-primary" id="add-app-btn">+ New Application</button>
       </div>
+    </div>
+
+    <div class="glass-card-static" style="padding:var(--space-3) var(--space-4);margin-bottom:var(--space-5);display:flex;align-items:center;gap:var(--space-3);flex-wrap:wrap">
+      <span aria-hidden="true">🔍</span>
+      <input class="input" id="apps-search-input" placeholder="Filter by company, role, location, or notes..." style="flex:1;min-width:220px;padding:var(--space-2) var(--space-3);font-size:var(--text-sm)">
+      <span id="apps-count-label" style="font-size:var(--text-xs);color:var(--text-tertiary)"></span>
     </div>
 
     <div class="kanban-board" id="kanban-board">
       ${STAGES.map(stage => `
-        <div class="kanban-column" data-stage="${stage}">
+        <div class="kanban-column" data-stage="${stage}" style="border-top-color:${STAGE_COLORS[stage]}">
           <div class="kanban-column-header">
             <div class="kanban-column-dot" style="background:${STAGE_COLORS[stage]}"></div>
             <span class="kanban-column-title">${stage}</span>
@@ -51,45 +87,50 @@ export async function renderApplications(container) {
     </div>
   `;
 
-  // Add application button
   container.querySelector('#add-app-btn').addEventListener('click', () => {
-    showAddModal(container, apps);
+    showAddModal(apps, rerender);
   });
 
-  // Web Clipper button
   container.querySelector('#clipper-btn')?.addEventListener('click', () => {
     showClipperModal();
   });
 
-  // Follow-up filter toggle
+  container.querySelector('#export-csv-btn')?.addEventListener('click', () => {
+    exportApplicationsCsv(apps);
+  });
+
+  container.querySelector('#apps-search-input')?.addEventListener('input', (e) => {
+    searchQuery = e.target.value.toLowerCase().trim();
+    rerender();
+  });
+
   const filterBtn = container.querySelector('#filter-followup-btn');
   filterBtn?.addEventListener('click', () => {
     filterFollowupOnly = !filterFollowupOnly;
     filterBtn.classList.toggle('btn-secondary', filterFollowupOnly);
     filterBtn.classList.toggle('btn-ghost', !filterFollowupOnly);
-    renderBoard(container, apps, filterFollowupOnly);
+    rerender();
   });
 
-  // Load applications
   try {
     apps = await listApplications();
-    renderBoard(container, apps, filterFollowupOnly);
-    updateFollowupBadge(container, apps);
-    checkWebClipperParams(container, apps);
+    rerender();
+    checkWebClipperParams(apps, rerender);
   } catch (err) {
     showToast(err.message, 'error');
-    renderBoard(container, [], false);
+    renderBoard(container, [], { filterFollowupOnly: false, searchQuery: '', onStageChange: moveStage });
   }
 
-  // Setup drag-and-drop
-  setupDragAndDrop(container, apps);
+  setupDragAndDrop(container, moveStage);
 }
 
 function updateFollowupBadge(container, apps) {
   const badge = container.querySelector('#followup-badge');
   if (!badge) return;
   const todayStr = new Date().toISOString().split('T')[0];
-  const pendingCount = apps.filter(a => a.follow_up_date && a.follow_up_date <= todayStr && !['rejected', 'withdrawn'].includes(a.stage)).length;
+  const pendingCount = apps.filter(
+    a => a.follow_up_date && a.follow_up_date <= todayStr && !['rejected', 'withdrawn'].includes(a.stage)
+  ).length;
   if (pendingCount > 0) {
     badge.textContent = pendingCount;
     badge.style.display = 'inline-block';
@@ -98,7 +139,7 @@ function updateFollowupBadge(container, apps) {
   }
 }
 
-function checkWebClipperParams(container, apps) {
+function checkWebClipperParams(apps, rerender) {
   const raw = window.location.hash || window.location.search;
   if (!raw.includes('clip_title') && !raw.includes('clip_url')) return;
 
@@ -120,79 +161,90 @@ function checkWebClipperParams(container, apps) {
       company = parts[1].split('|')[0].trim();
     }
 
-    showAddModal(container, apps, {
+    showAddModal(apps, rerender, {
       company,
       role,
-      url: clipUrl,
+      url: safeHttpUrl(clipUrl) || '',
       notes: clipNotes ? `Clipped description:\n${clipNotes}` : '',
     });
   }
 }
 
-function renderBoard(container, apps, filterFollowupOnly = false) {
+function renderBoard(container, apps, { filterFollowupOnly = false, searchQuery = '', onStageChange } = {}) {
   const todayStr = new Date().toISOString().split('T')[0];
+
+  const matchingApps = apps.filter(a => {
+    if (filterFollowupOnly && !a.follow_up_date) return false;
+    if (!searchQuery) return true;
+    const haystack = [a.company, a.role, a.location, a.notes].filter(Boolean).join(' ').toLowerCase();
+    return haystack.includes(searchQuery);
+  });
+
+  const countLabel = container.querySelector('#apps-count-label');
+  if (countLabel) {
+    countLabel.textContent = `${matchingApps.length} of ${apps.length} applications`;
+  }
 
   STAGES.forEach(stage => {
     const zone = container.querySelector(`.kanban-drop-zone[data-stage="${stage}"]`);
     const countEl = container.querySelector(`[data-count="${stage}"]`);
     if (!zone || !countEl) return;
 
-    let stageApps = apps.filter(a => a.stage === stage);
-    if (filterFollowupOnly) {
-      stageApps = stageApps.filter(a => a.follow_up_date);
-    }
-
+    const stageApps = matchingApps.filter(a => a.stage === stage);
     countEl.textContent = stageApps.length;
 
     if (stageApps.length === 0) {
       zone.innerHTML = `
         <div style="padding:var(--space-4);text-align:center;color:var(--text-tertiary);font-size:var(--text-xs)">
-          ${filterFollowupOnly ? 'No follow-ups due' : 'No applications'}
+          ${filterFollowupOnly ? 'No follow-ups due' : searchQuery ? 'No matches' : 'No applications'}
         </div>
       `;
       return;
     }
 
     zone.innerHTML = stageApps.map(app => {
-      const date = new Date(app.created_at).toLocaleDateString('en-US', {
-        month: 'short', day: 'numeric',
-      });
+      const date = formatShortDate(app.created_at);
+      const validUrl = safeHttpUrl(app.url);
 
       let followupBadge = '';
       if (app.follow_up_date) {
         if (app.follow_up_date < todayStr) {
-          followupBadge = `<span style="font-size:10.5px;background:rgba(239,68,68,0.15);color:var(--danger);padding:2px 6px;border-radius:var(--radius-sm);font-weight:600;display:inline-flex;align-items:center;gap:3px">⚠️ Overdue (${app.follow_up_date})</span>`;
+          followupBadge = `<span style="font-size:10.5px;background:rgba(239,68,68,0.15);color:var(--danger);padding:2px 6px;border-radius:var(--radius-sm);font-weight:600;display:inline-flex;align-items:center;gap:3px">⚠️ Overdue (${escapeHtml(app.follow_up_date)})</span>`;
         } else if (app.follow_up_date === todayStr) {
           followupBadge = `<span style="font-size:10.5px;background:rgba(245,158,11,0.15);color:var(--warning);padding:2px 6px;border-radius:var(--radius-sm);font-weight:600;display:inline-flex;align-items:center;gap:3px">🔔 Due Today</span>`;
         } else {
-          followupBadge = `<span style="font-size:10.5px;background:rgba(59,130,246,0.12);color:var(--info);padding:2px 6px;border-radius:var(--radius-sm);display:inline-flex;align-items:center;gap:3px">📅 Follow-up: ${app.follow_up_date}</span>`;
+          followupBadge = `<span style="font-size:10.5px;background:rgba(59,130,246,0.12);color:var(--info);padding:2px 6px;border-radius:var(--radius-sm);display:inline-flex;align-items:center;gap:3px">📅 Follow-up: ${escapeHtml(app.follow_up_date)}</span>`;
         }
       }
 
-      const timelineCount = (app.timeline || []).length;
+      const timelineCount = Array.isArray(app.timeline) ? app.timeline.length : 0;
 
       return `
-        <div class="glass-card kanban-card slide-up" draggable="true" data-id="${app.id}">
+        <div class="glass-card kanban-card slide-up" draggable="true" data-id="${escapeAttr(app.id)}">
           <div class="kanban-card-company">${escapeHtml(app.company)}</div>
           <div class="kanban-card-role">${escapeHtml(app.role)}</div>
 
           ${followupBadge ? `<div style="margin:var(--space-1) 0 var(--space-2)">${followupBadge}</div>` : ''}
 
-          ${(app.location || app.salary || app.url || timelineCount > 0) ? `
+          ${(app.location || app.salary || validUrl || timelineCount > 0) ? `
             <div style="display:flex;gap:var(--space-2);flex-wrap:wrap;margin:var(--space-2) 0">
               ${app.location ? `<span style="font-size:11px;background:rgba(255,255,255,0.05);padding:1px 6px;border-radius:var(--radius-sm);color:var(--text-secondary)">📍 ${escapeHtml(app.location)}</span>` : ''}
               ${app.salary ? `<span style="font-size:11px;background:rgba(52,211,153,0.1);padding:1px 6px;border-radius:var(--radius-sm);color:var(--success)">💰 ${escapeHtml(app.salary)}</span>` : ''}
               ${timelineCount > 0 ? `<span style="font-size:11px;background:rgba(168,85,247,0.1);padding:1px 6px;border-radius:var(--radius-sm);color:var(--accent-solid)">⏱️ ${timelineCount} activities</span>` : ''}
-              ${app.url ? `<a href="${escapeAttr(app.url)}" target="_blank" rel="noopener noreferrer" style="font-size:11px;color:var(--accent-solid);text-decoration:none" onclick="event.stopPropagation()">🔗 Posting</a>` : ''}
+              ${validUrl ? `<a href="${escapeAttr(validUrl)}" target="_blank" rel="noopener noreferrer" class="app-posting-link" style="font-size:11px;color:var(--accent-solid);text-decoration:none">🔗 Posting</a>` : ''}
             </div>
           ` : ''}
 
           <div class="kanban-card-meta">
-            <span>${date}</span>
+            <span>${escapeHtml(date)}</span>
             <div class="kanban-card-actions">
-              <button class="btn-ghost btn-icon btn-sm cl-app-btn" data-id="${app.id}" title="Generate AI Cover Letter">📜</button>
-              <button class="btn-ghost btn-icon btn-sm edit-app-btn" data-id="${app.id}" title="Edit / Activity Timeline">✏️</button>
-              <button class="btn-ghost btn-icon btn-sm delete-app-btn" data-id="${app.id}" title="Delete">🗑️</button>
+              <select class="input stage-quick-select" data-id="${escapeAttr(app.id)}" aria-label="Change application stage"
+                style="font-size:10.5px;padding:2px 22px 2px 6px;min-height:24px;width:auto;background-position:right 6px center">
+                ${STAGES.map(s => `<option value="${s}" ${s === app.stage ? 'selected' : ''}>${s}</option>`).join('')}
+              </select>
+              <button type="button" class="btn-ghost btn-icon btn-sm cl-app-btn" data-id="${escapeAttr(app.id)}" title="Generate AI Cover Letter">📜</button>
+              <button type="button" class="btn-ghost btn-icon btn-sm edit-app-btn" data-id="${escapeAttr(app.id)}" title="Edit / Activity Timeline">✏️</button>
+              <button type="button" class="btn-ghost btn-icon btn-sm delete-app-btn" data-id="${escapeAttr(app.id)}" title="Delete">🗑️</button>
             </div>
           </div>
           ${app.notes ? `<div style="margin-top:var(--space-2);font-size:var(--text-xs);color:var(--text-tertiary);overflow:hidden;text-overflow:ellipsis;white-space:nowrap">${escapeHtml(app.notes)}</div>` : ''}
@@ -200,7 +252,18 @@ function renderBoard(container, apps, filterFollowupOnly = false) {
       `;
     }).join('');
 
-    // Cover Letter buttons
+    zone.querySelectorAll('.app-posting-link').forEach(link => {
+      link.addEventListener('click', (e) => e.stopPropagation());
+    });
+
+    zone.querySelectorAll('.stage-quick-select').forEach(sel => {
+      sel.addEventListener('click', (e) => e.stopPropagation());
+      sel.addEventListener('change', (e) => {
+        e.stopPropagation();
+        if (onStageChange) onStageChange(sel.dataset.id, sel.value);
+      });
+    });
+
     zone.querySelectorAll('.cl-app-btn').forEach(btn => {
       btn.addEventListener('click', (e) => {
         e.stopPropagation();
@@ -209,27 +272,31 @@ function renderBoard(container, apps, filterFollowupOnly = false) {
       });
     });
 
-    // Edit buttons
     zone.querySelectorAll('.edit-app-btn').forEach(btn => {
       btn.addEventListener('click', (e) => {
         e.stopPropagation();
         const app = apps.find(a => a.id === btn.dataset.id);
-        if (app) showEditModal(container, apps, app);
+        if (app) showEditModal(apps, app, () => {
+          renderBoard(container, apps, { filterFollowupOnly, searchQuery, onStageChange });
+          updateFollowupBadge(container, apps);
+        });
       });
     });
 
-    // Delete buttons
     zone.querySelectorAll('.delete-app-btn').forEach(btn => {
       btn.addEventListener('click', (e) => {
         e.stopPropagation();
         const app = apps.find(a => a.id === btn.dataset.id);
-        if (app) showDeleteModal(container, apps, app);
+        if (app) showDeleteModal(apps, app, () => {
+          renderBoard(container, apps, { filterFollowupOnly, searchQuery, onStageChange });
+          updateFollowupBadge(container, apps);
+        });
       });
     });
   });
 }
 
-function setupDragAndDrop(container, apps) {
+function setupDragAndDrop(container, onMoveStage) {
   const board = container.querySelector('#kanban-board');
 
   board.addEventListener('dragstart', (e) => {
@@ -264,28 +331,13 @@ function setupDragAndDrop(container, apps) {
       zone.classList.remove('drag-over');
       const appId = e.dataTransfer.getData('text/plain');
       const targetStage = zone.dataset.stage;
-      const app = apps.find(a => a.id === appId);
-
-      if (!app || app.stage === targetStage) return;
-
-      const prevStage = app.stage;
-      app.stage = targetStage;
-      renderBoard(container, apps);
-
-      try {
-        await updateApplication(appId, { stage: targetStage });
-        showToast(`Moved to ${targetStage}`, 'success');
-      } catch (err) {
-        app.stage = prevStage;
-        renderBoard(container, apps);
-        showToast(err.message, 'error');
-      }
+      await onMoveStage(appId, targetStage);
     });
   });
 }
 
-function showAddModal(container, apps, prefill = {}) {
-  showModal({
+function showAddModal(apps, onUpdated, prefill = {}) {
+  const modal = showModal({
     title: 'New Application',
     bodyHTML: `
       <div class="input-group">
@@ -296,7 +348,7 @@ function showAddModal(container, apps, prefill = {}) {
         <label for="app-role">Role *</label>
         <input class="input" id="app-role" placeholder="Software Engineer, Data Analyst..." value="${escapeAttr(prefill.role || '')}" required>
       </div>
-      <div style="display:grid;grid-template-columns:1fr 1fr;gap:var(--space-3)">
+      <div class="grid-2">
         <div class="input-group">
           <label for="app-location">Location</label>
           <input class="input" id="app-location" placeholder="Remote, NYC, London..." value="${escapeAttr(prefill.location || '')}">
@@ -310,7 +362,7 @@ function showAddModal(container, apps, prefill = {}) {
         <label for="app-url">Job URL</label>
         <input type="url" class="input" id="app-url" placeholder="https://careers.company.com/job/123" value="${escapeAttr(prefill.url || '')}">
       </div>
-      <div style="display:grid;grid-template-columns:1fr 1fr;gap:var(--space-3)">
+      <div class="grid-2">
         <div class="input-group">
           <label for="app-stage">Stage</label>
           <select class="input" id="app-stage">
@@ -319,12 +371,12 @@ function showAddModal(container, apps, prefill = {}) {
         </div>
         <div class="input-group">
           <label for="app-followup">Follow-Up Reminder</label>
-          <input type="date" class="input" id="app-followup" value="${prefill.follow_up_date || ''}">
+          <input type="date" class="input" id="app-followup" value="${escapeAttr(prefill.follow_up_date || '')}">
         </div>
       </div>
       <div class="input-group">
         <label for="app-deadline">Application Deadline</label>
-        <input type="date" class="input" id="app-deadline" value="${prefill.deadline || ''}">
+        <input type="date" class="input" id="app-deadline" value="${escapeAttr(prefill.deadline || '')}">
       </div>
       <div class="input-group">
         <label for="app-notes">Notes</label>
@@ -333,10 +385,16 @@ function showAddModal(container, apps, prefill = {}) {
     `,
     confirmText: 'Add Application',
     onConfirm: async (close) => {
-      const company = document.querySelector('#app-company').value.trim();
-      const role = document.querySelector('#app-role').value.trim();
+      const company = modal.body.querySelector('#app-company').value.trim();
+      const role = modal.body.querySelector('#app-role').value.trim();
+      const rawUrl = modal.body.querySelector('#app-url').value.trim();
+
       if (!company || !role) {
         showToast('Company and Role are required', 'warning');
+        return;
+      }
+      if (rawUrl && !safeHttpUrl(rawUrl)) {
+        showToast('Job URL must start with http:// or https://', 'warning');
         return;
       }
 
@@ -344,17 +402,16 @@ function showAddModal(container, apps, prefill = {}) {
         const newApp = await createApplication({
           company,
           role,
-          location: document.querySelector('#app-location').value.trim() || null,
-          salary: document.querySelector('#app-salary').value.trim() || null,
-          url: document.querySelector('#app-url').value.trim() || null,
-          stage: document.querySelector('#app-stage').value,
-          follow_up_date: document.querySelector('#app-followup').value || null,
-          deadline: document.querySelector('#app-deadline').value || null,
-          notes: document.querySelector('#app-notes').value.trim() || null,
+          location: modal.body.querySelector('#app-location').value.trim() || null,
+          salary: modal.body.querySelector('#app-salary').value.trim() || null,
+          url: rawUrl || null,
+          stage: modal.body.querySelector('#app-stage').value,
+          follow_up_date: modal.body.querySelector('#app-followup').value || null,
+          deadline: modal.body.querySelector('#app-deadline').value || null,
+          notes: modal.body.querySelector('#app-notes').value.trim() || null,
         });
-        apps.push(newApp);
-        renderBoard(container, apps);
-        updateFollowupBadge(container, apps);
+        apps.unshift(newApp);
+        onUpdated();
         showToast(`Added ${company} — ${role}`, 'success');
         close();
       } catch (err) {
@@ -364,40 +421,43 @@ function showAddModal(container, apps, prefill = {}) {
   });
 }
 
-function showEditModal(container, apps, app) {
-  let timeline = Array.isArray(app.timeline) ? [...app.timeline] : [];
+function showEditModal(apps, app, onUpdated) {
+  const timeline = Array.isArray(app.timeline) ? [...app.timeline] : [];
 
   function renderTimelineListHTML() {
     if (timeline.length === 0) {
-      return `<div style="font-size:var(--text-xs);color:var(--text-tertiary);padding:var(--space-2) 0">No interactions logged yet.</div>`;
+      return '<div style="font-size:var(--text-xs);color:var(--text-tertiary);padding:var(--space-2) 0">No interactions logged yet.</div>';
     }
     return timeline.map((item, idx) => `
-      <div style="display:flex;justify-content:space-between;align-items:flex-start;padding:var(--space-2);background:var(--bg-input);border-radius:var(--radius-sm);font-size:var(--text-xs);margin-bottom:var(--space-2);border-left:3px solid var(--accent-solid)">
-        <div>
+      <div style="display:flex;justify-content:space-between;align-items:flex-start;gap:var(--space-2);padding:var(--space-2);background:var(--bg-input);border-radius:var(--radius-sm);font-size:var(--text-xs);margin-bottom:var(--space-2);border-left:3px solid var(--accent-solid)">
+        <div style="flex:1">
           <span style="font-weight:600;color:var(--text-primary)">${escapeHtml(item.type || 'Activity')}:</span>
           <span style="color:var(--text-secondary);margin-left:4px">${escapeHtml(item.content || '')}</span>
         </div>
-        <span style="color:var(--text-tertiary);font-size:10px;margin-left:8px;flex-shrink:0">${item.date || ''}</span>
+        <div style="display:flex;align-items:center;gap:6px;flex-shrink:0">
+          <span style="color:var(--text-tertiary);font-size:10px">${escapeHtml(item.date || '')}</span>
+          <button type="button" class="btn-ghost btn-sm remove-tl-btn" data-idx="${idx}" aria-label="Remove entry" style="padding:0 4px;min-height:20px;font-size:10px">✕</button>
+        </div>
       </div>
     `).join('');
   }
 
-  showModal({
+  const modal = showModal({
     title: `Edit ${app.company} — ${app.role}`,
     bodyHTML: `
-      <div style="display:flex;flex-direction:column;gap:var(--space-4);min-width:320px;max-width:680px">
-        <div style="display:grid;grid-template-columns:1fr 1fr;gap:var(--space-3)">
+      <div style="display:flex;flex-direction:column;gap:var(--space-4);min-width:280px;max-width:680px">
+        <div class="grid-2">
           <div class="input-group">
-            <label for="edit-company">Company</label>
-            <input class="input" id="edit-company" value="${escapeAttr(app.company)}">
+            <label for="edit-company">Company *</label>
+            <input class="input" id="edit-company" value="${escapeAttr(app.company)}" required>
           </div>
           <div class="input-group">
-            <label for="edit-role">Role</label>
-            <input class="input" id="edit-role" value="${escapeAttr(app.role)}">
+            <label for="edit-role">Role *</label>
+            <input class="input" id="edit-role" value="${escapeAttr(app.role)}" required>
           </div>
         </div>
 
-        <div style="display:grid;grid-template-columns:1fr 1fr;gap:var(--space-3)">
+        <div class="grid-2">
           <div class="input-group">
             <label for="edit-location">Location</label>
             <input class="input" id="edit-location" value="${escapeAttr(app.location || '')}" placeholder="Remote, NYC...">
@@ -413,7 +473,7 @@ function showEditModal(container, apps, app) {
           <input type="url" class="input" id="edit-url" value="${escapeAttr(app.url || '')}" placeholder="https://...">
         </div>
 
-        <div style="display:grid;grid-template-columns:1fr 1fr 1fr;gap:var(--space-3)">
+        <div class="grid-3">
           <div class="input-group">
             <label for="edit-stage">Stage</label>
             <select class="input" id="edit-stage">
@@ -422,11 +482,11 @@ function showEditModal(container, apps, app) {
           </div>
           <div class="input-group">
             <label for="edit-followup">Follow-Up Date</label>
-            <input type="date" class="input" id="edit-followup" value="${app.follow_up_date || ''}">
+            <input type="date" class="input" id="edit-followup" value="${escapeAttr(app.follow_up_date || '')}">
           </div>
           <div class="input-group">
             <label for="edit-deadline">Deadline</label>
-            <input type="date" class="input" id="edit-deadline" value="${app.deadline || ''}">
+            <input type="date" class="input" id="edit-deadline" value="${escapeAttr(app.deadline || '')}">
           </div>
         </div>
 
@@ -437,11 +497,11 @@ function showEditModal(container, apps, app) {
 
         <!-- Activity Timeline -->
         <div style="border-top:1px solid var(--border-subtle);padding-top:var(--space-4)">
-          <div style="display:flex;justify-content:space-between;align-items:center;margin-bottom:var(--space-2)">
+          <div style="display:flex;justify-content:space-between;align-items:center;margin-bottom:var(--space-2);flex-wrap:wrap;gap:var(--space-2)">
             <label style="font-size:var(--text-xs);font-weight:var(--weight-semibold);color:var(--text-primary)">
-              ⏱️ Activity Timeline & Interaction Log
+              ⏱️ Activity Timeline &amp; Interaction Log
             </label>
-            <button class="btn btn-ghost btn-sm" id="modal-cl-btn" type="button" style="font-size:var(--text-xs)">
+            <button type="button" class="btn btn-ghost btn-sm" id="modal-cl-btn" style="font-size:var(--text-xs)">
               📜 Generate Cover Letter
             </button>
           </div>
@@ -450,16 +510,16 @@ function showEditModal(container, apps, app) {
             ${renderTimelineListHTML()}
           </div>
 
-          <div style="display:flex;gap:var(--space-2);background:var(--bg-input);padding:var(--space-2);border-radius:var(--radius-md)">
-            <select class="input" id="timeline-type" style="width:140px;font-size:var(--text-xs);padding:var(--space-1) var(--space-2)">
+          <div style="display:flex;gap:var(--space-2);background:var(--bg-input);padding:var(--space-2);border-radius:var(--radius-md);flex-wrap:wrap">
+            <select class="input" id="timeline-type" style="width:145px;font-size:var(--text-xs);padding:var(--space-1) var(--space-2)">
               <option value="📞 Recruiter Call">📞 Recruiter Call</option>
               <option value="💻 Tech Screen">💻 Tech Screen</option>
               <option value="🤝 Final Round">🤝 Final Round</option>
               <option value="📧 Email Follow-up">📧 Email Follow-up</option>
               <option value="📝 Note">📝 Note</option>
             </select>
-            <input class="input" id="timeline-content" placeholder="e.g. Cleared round 1, system design scheduled for Friday..." style="flex:1;font-size:var(--text-xs);padding:var(--space-1) var(--space-2)">
-            <button class="btn btn-secondary btn-sm" id="timeline-add-btn" type="button" style="font-size:var(--text-xs);flex-shrink:0">
+            <input class="input" id="timeline-content" placeholder="e.g. Cleared round 1, system design scheduled..." style="flex:1;min-width:160px;font-size:var(--text-xs);padding:var(--space-1) var(--space-2)">
+            <button type="button" class="btn btn-secondary btn-sm" id="timeline-add-btn" style="font-size:var(--text-xs);flex-shrink:0">
               Log
             </button>
           </div>
@@ -468,23 +528,35 @@ function showEditModal(container, apps, app) {
     `,
     confirmText: 'Save Changes',
     onConfirm: async (close) => {
+      const company = modal.body.querySelector('#edit-company').value.trim();
+      const role = modal.body.querySelector('#edit-role').value.trim();
+      const rawUrl = modal.body.querySelector('#edit-url').value.trim();
+
+      if (!company || !role) {
+        showToast('Company and Role are required', 'warning');
+        return;
+      }
+      if (rawUrl && !safeHttpUrl(rawUrl)) {
+        showToast('Job URL must start with http:// or https://', 'warning');
+        return;
+      }
+
       try {
         const updates = {
-          company: document.querySelector('#edit-company').value.trim(),
-          role: document.querySelector('#edit-role').value.trim(),
-          location: document.querySelector('#edit-location').value.trim() || null,
-          salary: document.querySelector('#edit-salary').value.trim() || null,
-          url: document.querySelector('#edit-url').value.trim() || null,
-          stage: document.querySelector('#edit-stage').value,
-          follow_up_date: document.querySelector('#edit-followup').value || null,
-          deadline: document.querySelector('#edit-deadline').value || null,
-          notes: document.querySelector('#edit-notes').value.trim() || null,
-          timeline: timeline,
+          company,
+          role,
+          location: modal.body.querySelector('#edit-location').value.trim() || null,
+          salary: modal.body.querySelector('#edit-salary').value.trim() || null,
+          url: rawUrl || null,
+          stage: modal.body.querySelector('#edit-stage').value,
+          follow_up_date: modal.body.querySelector('#edit-followup').value || null,
+          deadline: modal.body.querySelector('#edit-deadline').value || null,
+          notes: modal.body.querySelector('#edit-notes').value.trim() || null,
+          timeline,
         };
         const updated = await updateApplication(app.id, updates);
         Object.assign(app, updated);
-        renderBoard(container, apps);
-        updateFollowupBadge(container, apps);
+        onUpdated();
         showToast('Application updated', 'success');
         close();
       } catch (err) {
@@ -493,12 +565,27 @@ function showEditModal(container, apps, app) {
     },
   });
 
-  const modalEl = document.getElementById('modal-body');
+  const modalEl = modal.body;
   const addTimelineBtn = modalEl.querySelector('#timeline-add-btn');
   const timelineContentInput = modalEl.querySelector('#timeline-content');
   const timelineTypeSelect = modalEl.querySelector('#timeline-type');
   const timelineListEl = modalEl.querySelector('#timeline-list-container');
   const modalClBtn = modalEl.querySelector('#modal-cl-btn');
+
+  function refreshTimeline() {
+    timelineListEl.innerHTML = renderTimelineListHTML();
+    timelineListEl.querySelectorAll('.remove-tl-btn').forEach(btn => {
+      btn.addEventListener('click', () => {
+        const idx = Number(btn.dataset.idx);
+        if (!Number.isNaN(idx)) {
+          timeline.splice(idx, 1);
+          refreshTimeline();
+        }
+      });
+    });
+  }
+
+  refreshTimeline();
 
   addTimelineBtn?.addEventListener('click', () => {
     const text = timelineContentInput.value.trim();
@@ -507,8 +594,8 @@ function showEditModal(container, apps, app) {
     const date = new Date().toLocaleDateString('en-US', { month: 'short', day: 'numeric' });
     timeline.unshift({ type, content: text, date });
     timelineContentInput.value = '';
-    timelineListEl.innerHTML = renderTimelineListHTML();
-    showToast('Activity logged', 'info');
+    refreshTimeline();
+    showToast('Activity logged — click Save Changes to persist', 'info');
   });
 
   modalClBtn?.addEventListener('click', () => {
@@ -517,27 +604,27 @@ function showEditModal(container, apps, app) {
 }
 
 function showCoverLetterModalForApp(app) {
-  showModal({
-    title: `📜 AI Cover Letter — ${escapeHtml(app.company)}`,
+  const modal = showModal({
+    title: `📜 AI Cover Letter — ${app.company}`,
     confirmText: 'Done',
     cancelText: 'Close',
     onConfirm: (close) => close(),
     bodyHTML: `
-      <div style="display:flex;flex-direction:column;gap:var(--space-3);min-width:320px;max-width:700px">
+      <div style="display:flex;flex-direction:column;gap:var(--space-3);min-width:280px;max-width:700px">
         <p style="font-size:var(--text-xs);color:var(--text-secondary);margin:0">
           Generating targeted cover letter for <strong>${escapeHtml(app.role)}</strong> at <strong>${escapeHtml(app.company)}</strong>.
         </p>
 
-        <div style="display:flex;gap:var(--space-2);align-items:center">
-          <label style="font-size:var(--text-xs);color:var(--text-secondary)">Tone:</label>
-          <select class="input" id="app-cl-tone" style="font-size:var(--text-xs);padding:var(--space-1) var(--space-2);flex:1">
-            <option value="confident" selected>Confident & Results-Driven</option>
-            <option value="enthusiastic">Enthusiastic & Culturally Aligned</option>
-            <option value="executive">Executive & Strategic</option>
-            <option value="technical">Technical & Architectural</option>
-            <option value="concise">Direct & Concise</option>
+        <div style="display:flex;gap:var(--space-2);align-items:center;flex-wrap:wrap">
+          <label for="app-cl-tone" style="font-size:var(--text-xs);color:var(--text-secondary)">Tone:</label>
+          <select class="input" id="app-cl-tone" style="font-size:var(--text-xs);padding:var(--space-1) var(--space-2);flex:1;min-width:160px">
+            <option value="confident" selected>Confident &amp; Results-Driven</option>
+            <option value="enthusiastic">Enthusiastic &amp; Culturally Aligned</option>
+            <option value="executive">Executive &amp; Strategic</option>
+            <option value="technical">Technical &amp; Architectural</option>
+            <option value="concise">Direct &amp; Concise</option>
           </select>
-          <button class="btn btn-primary btn-sm" id="app-cl-generate-btn" style="font-size:var(--text-xs)">
+          <button type="button" class="btn btn-primary btn-sm" id="app-cl-generate-btn" style="font-size:var(--text-xs)">
             ⚡ Generate
           </button>
         </div>
@@ -547,10 +634,10 @@ function showCoverLetterModalForApp(app) {
           <div style="font-size:var(--text-xs);color:var(--text-secondary)">Drafting letter with Groq AI...</div>
         </div>
 
-        <div id="app-cl-result" style="display:none;display:flex;flex-direction:column;gap:var(--space-2)">
+        <div id="app-cl-result" style="display:none;flex-direction:column;gap:var(--space-2)">
           <div style="display:flex;justify-content:flex-end;gap:var(--space-2)">
-            <button class="btn btn-ghost btn-sm" id="app-cl-copy-btn" style="font-size:var(--text-xs)">📋 Copy</button>
-            <button class="btn btn-ghost btn-sm" id="app-cl-download-btn" style="font-size:var(--text-xs)">📥 Download</button>
+            <button type="button" class="btn btn-ghost btn-sm" id="app-cl-copy-btn" style="font-size:var(--text-xs)">📋 Copy</button>
+            <button type="button" class="btn btn-ghost btn-sm" id="app-cl-download-btn" style="font-size:var(--text-xs)">📥 Download</button>
           </div>
           <textarea class="input" id="app-cl-textarea" rows="11" style="font-size:var(--text-xs);line-height:var(--leading-relaxed)"></textarea>
         </div>
@@ -558,14 +645,14 @@ function showCoverLetterModalForApp(app) {
     `,
   });
 
-  const modal = document.getElementById('modal-body');
-  const genBtn = modal.querySelector('#app-cl-generate-btn');
-  const loadEl = modal.querySelector('#app-cl-loading');
-  const resEl = modal.querySelector('#app-cl-result');
-  const txtEl = modal.querySelector('#app-cl-textarea');
-  const toneSelect = modal.querySelector('#app-cl-tone');
-  const copyBtn = modal.querySelector('#app-cl-copy-btn');
-  const downBtn = modal.querySelector('#app-cl-download-btn');
+  const bodyEl = modal.body;
+  const genBtn = bodyEl.querySelector('#app-cl-generate-btn');
+  const loadEl = bodyEl.querySelector('#app-cl-loading');
+  const resEl = bodyEl.querySelector('#app-cl-result');
+  const txtEl = bodyEl.querySelector('#app-cl-textarea');
+  const toneSelect = bodyEl.querySelector('#app-cl-tone');
+  const copyBtn = bodyEl.querySelector('#app-cl-copy-btn');
+  const downBtn = bodyEl.querySelector('#app-cl-download-btn');
 
   genBtn?.addEventListener('click', async () => {
     genBtn.disabled = true;
@@ -590,32 +677,34 @@ function showCoverLetterModalForApp(app) {
     }
   });
 
-  copyBtn?.addEventListener('click', () => {
-    navigator.clipboard.writeText(txtEl.value.trim());
+  copyBtn?.addEventListener('click', async () => {
+    const text = txtEl.value.trim();
+    if (!text) return;
+    await copyToClipboard(text);
     showToast('Copied to clipboard!', 'success');
   });
 
   downBtn?.addEventListener('click', () => {
     const text = txtEl.value.trim();
     if (!text) return;
-    const blob = new Blob([text], { type: 'text/plain;charset=utf-8;' });
-    const url = URL.createObjectURL(blob);
-    const a = document.createElement('a');
-    a.href = url;
-    a.download = `cover-letter-${app.company.toLowerCase().replace(/\s+/g, '-')}.txt`;
-    a.click();
-    URL.revokeObjectURL(url);
+    const slug = (app.company || 'company').toLowerCase().replace(/[^a-z0-9]+/g, '-');
+    downloadTextFile(`cover-letter-${slug}.txt`, text);
   });
 }
 
 function showClipperModal() {
-  const bookmarkletCode = `javascript:(function(){var t=document.title,u=window.location.href,s=window.getSelection()?window.getSelection().toString():'';window.open('https://career-os-two-woad.vercel.app/#/applications?clip_title='+encodeURIComponent(t)+'&clip_url='+encodeURIComponent(u)+'&clip_notes='+encodeURIComponent(s),'_blank');})();`;
+  const origin = window.location.origin || 'https://career-os-two-woad.vercel.app';
+  const appBase = origin.includes('localhost') && window.location.protocol === 'https:'
+    ? 'https://career-os-two-woad.vercel.app'
+    : origin;
+  const bookmarkletCode = `javascript:(function(){var t=document.title,u=window.location.href,s=window.getSelection()?window.getSelection().toString():'';window.open('${appBase}/#/applications?clip_title='+encodeURIComponent(t)+'&clip_url='+encodeURIComponent(u)+'&clip_notes='+encodeURIComponent(s),'_blank');})();`;
 
-  showModal({
+  const modal = showModal({
     title: '📎 1-Click Web Clipper Bookmarklet',
     confirmText: 'Done',
+    hideCancel: true,
     bodyHTML: `
-      <div style="display:flex;flex-direction:column;gap:var(--space-4);min-width:320px;max-width:560px">
+      <div style="display:flex;flex-direction:column;gap:var(--space-4);min-width:280px;max-width:560px">
         <p style="font-size:var(--text-sm);color:var(--text-secondary);margin:0;line-height:var(--leading-relaxed)">
           Clip any job posting from LinkedIn, Greenhouse, Lever, or Indeed directly into your Career OS Kanban board with 1 click.
         </p>
@@ -624,7 +713,7 @@ function showClipperModal() {
           <div style="font-size:var(--text-xs);color:var(--text-tertiary);margin-bottom:var(--space-2)">
             Drag this button to your Bookmarks Toolbar:
           </div>
-          <a class="btn btn-primary btn-md" href="${bookmarkletCode}" onclick="event.preventDefault(); showToast('Drag this button to your bookmarks bar above!', 'info');" style="display:inline-flex;align-items:center;gap:var(--space-2);cursor:grab">
+          <a class="btn btn-primary" id="clipper-bookmarklet-link" href="${escapeAttr(bookmarkletCode)}" style="display:inline-flex;align-items:center;gap:var(--space-2);cursor:grab">
             📌 + Save to Career OS
           </a>
         </div>
@@ -640,9 +729,14 @@ function showClipperModal() {
       </div>
     `,
   });
+
+  modal.body.querySelector('#clipper-bookmarklet-link')?.addEventListener('click', (e) => {
+    e.preventDefault();
+    showToast('Drag this button onto your browser bookmarks bar!', 'info');
+  });
 }
 
-function showDeleteModal(container, apps, app) {
+function showDeleteModal(apps, app, onUpdated) {
   showModal({
     title: 'Delete Application',
     bodyHTML: `<p>Are you sure you want to delete <strong>${escapeHtml(app.company)} — ${escapeHtml(app.role)}</strong>? This cannot be undone.</p>`,
@@ -653,8 +747,7 @@ function showDeleteModal(container, apps, app) {
         await deleteApplication(app.id);
         const idx = apps.findIndex(a => a.id === app.id);
         if (idx > -1) apps.splice(idx, 1);
-        renderBoard(container, apps);
-        updateFollowupBadge(container, apps);
+        onUpdated();
         showToast('Application deleted', 'success');
         close();
       } catch (err) {
@@ -664,12 +757,18 @@ function showDeleteModal(container, apps, app) {
   });
 }
 
-function escapeHtml(str) {
-  const div = document.createElement('div');
-  div.textContent = str;
-  return div.innerHTML;
-}
-
-function escapeAttr(str) {
-  return (str || '').replace(/"/g, '&quot;').replace(/'/g, '&#39;');
+function exportApplicationsCsv(apps) {
+  if (!apps || apps.length === 0) {
+    showToast('No applications to export yet.', 'info');
+    return;
+  }
+  const cols = ['company', 'role', 'stage', 'location', 'salary', 'deadline', 'follow_up_date', 'url', 'notes', 'created_at'];
+  const csvEscape = (val) => `"${String(val ?? '').replace(/"/g, '""')}"`;
+  const lines = [
+    cols.join(','),
+    ...apps.map(a => cols.map(c => csvEscape(a[c])).join(',')),
+  ];
+  const dateStr = new Date().toISOString().split('T')[0];
+  downloadTextFile(`career-os-applications-${dateStr}.csv`, lines.join('\n'), 'text/csv;charset=utf-8;');
+  showToast('Applications exported as CSV!', 'success');
 }

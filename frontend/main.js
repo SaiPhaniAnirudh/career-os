@@ -4,10 +4,12 @@ import './css/base.css';
 import './css/components.css';
 import './css/pages.css';
 
-import { route, startRouter, navigate, currentRoute } from './js/router.js';
+import { route, startRouter, navigate, currentBaseRoute } from './js/router.js';
 import { onAuthChange, getUser, supabase } from './js/auth.js';
+import { API_BASE } from './js/api.js';
 import { store } from './js/state.js';
 import { renderSidebar, openMobileSidebar, closeMobileSidebar } from './js/components/sidebar.js';
+import { showToast } from './js/components/toast.js';
 import { renderLogin } from './js/pages/login.js';
 import { renderDashboard } from './js/pages/dashboard.js';
 import { renderApplications } from './js/pages/applications.js';
@@ -67,11 +69,11 @@ route('/analytics', async (container) => {
   await renderAnalytics(container);
 });
 
-route('/matcher', (container) => {
+route('/matcher', async (container) => {
   if (!store.get('user')) { navigate('/login'); return; }
   showAppShell();
   renderSidebar();
-  renderMatcher(container);
+  await renderMatcher(container);
 });
 
 route('/skill-gaps', async (container) => {
@@ -81,11 +83,11 @@ route('/skill-gaps', async (container) => {
   await renderSkillGaps(container);
 });
 
-route('/interview', (container) => {
+route('/interview', async (container) => {
   if (!store.get('user')) { navigate('/login'); return; }
   showAppShell();
   renderSidebar();
-  renderInterview(container);
+  return await renderInterview(container);
 });
 
 route('/peers', async (container) => {
@@ -95,21 +97,28 @@ route('/peers', async (container) => {
   await renderPeers(container);
 });
 
-// ── Prewarm Backend & Database ──
-const API_BASE = `${import.meta.env.VITE_API_BASE || 'http://localhost:5000'}/api`;
-try {
-  fetch(`${API_BASE}/health?ping_db=true`, { mode: 'cors' }).catch(() => {});
-} catch {
-  // Ignore prewarm failure
+// ── Prewarm Backend & Database (non-blocking with timeout) ──
+function prewarmBackend() {
+  try {
+    const controller = new AbortController();
+    setTimeout(() => controller.abort(), 10_000);
+    fetch(`${API_BASE}/health?ping_db=true`, {
+      mode: 'cors',
+      signal: controller.signal,
+    }).catch(() => {});
+  } catch {
+    // Ignore prewarm failure
+  }
 }
 
 // ── Initialize ──
 async function init() {
+  prewarmBackend();
+
   const isOAuthRedirect = window.location.hash.includes('access_token=') || window.location.hash.includes('refresh_token=');
 
   let user = null;
   if (isOAuthRedirect) {
-    // Wait for Supabase client to parse the OAuth tokens from the hash
     const { data } = await supabase.auth.getSession();
     user = data?.session?.user ?? (await getUser());
   } else {
@@ -120,9 +129,20 @@ async function init() {
   // Listen for auth changes
   onAuthChange((u) => {
     store.set('user', u);
-    if (!u && !PUBLIC_ROUTES.has(currentRoute())) {
+    const base = currentBaseRoute();
+    if (!u && !PUBLIC_ROUTES.has(base)) {
       navigate('/login');
+    } else if (u && base === '/login') {
+      navigate('/dashboard');
     }
+  });
+
+  // Connectivity feedback
+  window.addEventListener('offline', () => {
+    showToast('You are offline. Cached pages remain available.', 'warning');
+  });
+  window.addEventListener('online', () => {
+    showToast('Connection restored.', 'success', 2500);
   });
 
   // Mobile sidebar toggle
@@ -130,9 +150,10 @@ async function init() {
   document.getElementById('sidebar-overlay')?.addEventListener('click', closeMobileSidebar);
 
   // Start router
-  if (!user && !PUBLIC_ROUTES.has(currentRoute()) && !isOAuthRedirect) {
+  const initialBase = currentBaseRoute();
+  if (!user && !PUBLIC_ROUTES.has(initialBase) && !isOAuthRedirect) {
     navigate('/login');
-  } else if (user && (currentRoute() === '/login' || isOAuthRedirect)) {
+  } else if (user && (initialBase === '/login' || isOAuthRedirect)) {
     navigate('/dashboard');
   }
   startRouter('app-main');
@@ -157,9 +178,8 @@ async function init() {
 
   window.addEventListener('appinstalled', () => {
     window.deferredInstallPrompt = null;
-    console.log('Career OS installed as a Progressive Web App!');
+    showToast('Career OS installed!', 'success');
   });
 }
 
 init();
-

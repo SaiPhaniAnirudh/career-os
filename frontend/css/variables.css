@@ -15,8 +15,8 @@
   --border-accent:  rgba(102, 126, 234, 0.4);
 
   --text-primary:   #f0f0f5;
-  --text-secondary: #9ca3b0;
-  --text-tertiary:  #5a6070;
+  --text-secondary: #a1a8b8;
+  --text-tertiary:  #80889b;
   --text-inverse:   #0a0a0f;
 
   --accent-start:   #667eea;
@@ -89,7 +89,7 @@
   --shadow-md:    0 4px 12px rgba(0, 0, 0, 0.4);
   --shadow-lg:    0 8px 30px rgba(0, 0, 0, 0.5);
   --shadow-glow:  0 0 30px var(--accent-glow);
-  --shadow-card:  0 4px 24px rgba(0, 0, 0, 0.3), inset 0 1px 0 rgba(255, 255, 255, 0.04);
+  --shadow-card:  0 6px 28px rgba(0, 0, 0, 0.35), inset 0 1px 0 rgba(255, 255, 255, 0.06);
 
   /* ── Transitions ── */
   --ease-out:     cubic-bezier(0.16, 1, 0.3, 1);

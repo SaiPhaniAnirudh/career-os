@@ -152,10 +152,12 @@ create table if not exists public.applications (
     role text not null,
     stage text not null check (stage in ('applied', 'screening', 'interview', 'offer', 'rejected', 'withdrawn')),
     deadline date,
+    follow_up_date date,
     notes text,
     salary text,
     location text,
     url text,
+    timeline jsonb default '[]'::jsonb not null,
     created_at timestamptz default timezone('utc'::text, now()) not null
 );
 
@@ -187,6 +189,7 @@ create policy "Users can delete their own applications"
 create table if not exists public.peer_profiles (
     id uuid primary key default gen_random_uuid(),
     user_id uuid references auth.users(id) on delete cascade not null unique,
+    display_name text default '' not null,
     target_role text not null,
     target_company text default '',
     skills text[] default '{}'::text[] not null,
@@ -244,5 +247,12 @@ create policy "Users can insert connection requests"
 
 create policy "Receivers can update request status"
     on public.peer_requests for update
-    using (auth.uid() = receiver_id or auth.uid() = sender_id);
+    using (auth.uid() = receiver_id);
+
+-- ------------------------------------------------------------------------------
+-- 8. Idempotent Column Migrations (Safe to re-run on existing projects)
+-- ------------------------------------------------------------------------------
+alter table public.applications add column if not exists follow_up_date date;
+alter table public.applications add column if not exists timeline jsonb default '[]'::jsonb not null;
+alter table public.peer_profiles add column if not exists display_name text default '' not null;
 

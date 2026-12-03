@@ -8,8 +8,8 @@ from services.errors import ApiError
 
 def require_auth(view_func):
     """Verifies the Supabase-issued JWT in the Authorization header and
-    attaches the authenticated user's id to `g.user_id`. Every module route
-    other than health checks should be wrapped with this.
+    attaches the authenticated user's id/token/metadata to `g`. Every module
+    route other than health checks should be wrapped with this.
     """
 
     @wraps(view_func)
@@ -19,6 +19,9 @@ def require_auth(view_func):
             raise ApiError("Missing or malformed Authorization header.", status_code=401)
 
         token = auth_header.removeprefix("Bearer ").strip()
+        if not token:
+            raise ApiError("Missing or malformed Authorization header.", status_code=401)
+
         sb = get_supabase()
         try:
             user_res = sb.auth.get_user(token)
@@ -30,6 +33,8 @@ def require_auth(view_func):
 
         g.user_id = user_res.user.id
         g.user_token = token
+        g.user_email = getattr(user_res.user, "email", None)
+        g.user_metadata = getattr(user_res.user, "user_metadata", None) or {}
         return view_func(*args, **kwargs)
 
     return wrapper

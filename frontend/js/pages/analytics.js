@@ -1,15 +1,15 @@
 // ─── Career OS: Analytics & Conversion Funnel Page ───
 import { getApplicationAnalytics } from '../api.js';
-import { showToast } from '../components/toast.js';
+import { escapeHtml } from '../utils/sanitize.js';
 
 export async function renderAnalytics(container) {
   container.innerHTML = `
     <div class="page-header" style="display:flex;justify-content:space-between;align-items:flex-start;flex-wrap:wrap;gap:var(--space-4)">
       <div>
-        <h1>Conversion Funnel & Analytics</h1>
+        <h1>Conversion Funnel &amp; Analytics</h1>
         <p>Comprehensive breakdown of your hiring pipeline stages, conversion rates, and velocity</p>
       </div>
-      <button class="btn btn-secondary btn-sm" id="refresh-analytics-btn">
+      <button type="button" class="btn btn-secondary btn-sm" id="refresh-analytics-btn">
         🔄 Refresh Metrics
       </button>
     </div>
@@ -28,6 +28,7 @@ export async function renderAnalytics(container) {
   refreshBtn.addEventListener('click', () => loadAnalytics());
 
   async function loadAnalytics() {
+    refreshBtn.disabled = true;
     try {
       const data = await getApplicationAnalytics();
       renderDashboardData(data);
@@ -36,13 +37,15 @@ export async function renderAnalytics(container) {
         <div class="glass-card-static empty-state">
           <div class="empty-state-icon">⚠️</div>
           <h3>Failed to load analytics</h3>
-          <p style="color:var(--text-secondary)">${err.message}</p>
-          <button class="btn btn-secondary btn-sm" id="retry-analytics-btn" style="margin-top:var(--space-4)">
+          <p style="color:var(--text-secondary)">${escapeHtml(err.message)}</p>
+          <button type="button" class="btn btn-secondary btn-sm" id="retry-analytics-btn" style="margin-top:var(--space-4)">
             Retry
           </button>
         </div>
       `;
       contentEl.querySelector('#retry-analytics-btn')?.addEventListener('click', loadAnalytics);
+    } finally {
+      refreshBtn.disabled = false;
     }
   }
 
@@ -72,7 +75,6 @@ export async function renderAnalytics(container) {
     const avgDays = metrics.average_active_days || 0;
     const recent7 = metrics.recent_7_days || 0;
 
-    // Coaching recommendation based on funnel shape
     let coachingHeadline = 'Healthy Pipeline Conversion';
     let coachingTip = 'Your pipeline is progressing smoothly across stages. Keep applying and following up consistently.';
     let coachingBadge = 'var(--success)';
@@ -99,47 +101,46 @@ export async function renderAnalytics(container) {
       coachingBadge = 'var(--success)';
     }
 
-    // Stage bar gradient colors
     const stageColors = {
-      'Applied': 'linear-gradient(90deg, #3b82f6, #60a5fa)',
-      'Screening': 'linear-gradient(90deg, #8b5cf6, #a78bfa)',
-      'Interview': 'linear-gradient(90deg, #ec4899, #f472b6)',
-      'Offer': 'linear-gradient(90deg, #10b981, #34d399)',
+      Applied: 'linear-gradient(90deg, #3b82f6, #60a5fa)',
+      Screening: 'linear-gradient(90deg, #8b5cf6, #a78bfa)',
+      Interview: 'linear-gradient(90deg, #ec4899, #f472b6)',
+      Offer: 'linear-gradient(90deg, #10b981, #34d399)',
     };
 
     contentEl.innerHTML = `
       <!-- KPI Cards -->
       <div class="analytics-grid">
-        <div class="glass-card-static stat-card">
-          <div class="stat-card-label">Total Applications</div>
-          <div class="stat-card-value">${total}</div>
-          <div class="stat-card-sub">${active} active in pipeline</div>
+        <div class="glass-card-static stat-card" style="padding:var(--space-5)">
+          <div class="stat-card-label" style="font-size:var(--text-xs);color:var(--text-secondary)">Total Applications</div>
+          <div class="stat-card-value" style="font-size:var(--text-3xl);font-weight:700;margin:var(--space-1) 0">${total}</div>
+          <div class="stat-card-sub" style="font-size:var(--text-xs);color:var(--text-tertiary)">${active} active in pipeline</div>
         </div>
 
-        <div class="glass-card-static stat-card">
-          <div class="stat-card-label">Interview Rate</div>
-          <div class="stat-card-value" style="color:#60a5fa">${interviewRate}%</div>
-          <div class="stat-card-sub">${interviewCount} reached interview</div>
+        <div class="glass-card-static stat-card" style="padding:var(--space-5)">
+          <div class="stat-card-label" style="font-size:var(--text-xs);color:var(--text-secondary)">Interview Rate</div>
+          <div class="stat-card-value" style="font-size:var(--text-3xl);font-weight:700;margin:var(--space-1) 0;color:#60a5fa">${interviewRate}%</div>
+          <div class="stat-card-sub" style="font-size:var(--text-xs);color:var(--text-tertiary)">${interviewCount} reached interview</div>
         </div>
 
-        <div class="glass-card-static stat-card">
-          <div class="stat-card-label">Offer Rate</div>
-          <div class="stat-card-value" style="color:#4ade80">${offerRate}%</div>
-          <div class="stat-card-sub">${offerCount} total offers received</div>
+        <div class="glass-card-static stat-card" style="padding:var(--space-5)">
+          <div class="stat-card-label" style="font-size:var(--text-xs);color:var(--text-secondary)">Offer Rate</div>
+          <div class="stat-card-value" style="font-size:var(--text-3xl);font-weight:700;margin:var(--space-1) 0;color:#4ade80">${offerRate}%</div>
+          <div class="stat-card-sub" style="font-size:var(--text-xs);color:var(--text-tertiary)">${offerCount} total offers received</div>
         </div>
 
-        <div class="glass-card-static stat-card">
-          <div class="stat-card-label">Pipeline Velocity</div>
-          <div class="stat-card-value" style="color:#f59e0b">${avgDays}d</div>
-          <div class="stat-card-sub">${recent7} added in last 7 days</div>
+        <div class="glass-card-static stat-card" style="padding:var(--space-5)">
+          <div class="stat-card-label" style="font-size:var(--text-xs);color:var(--text-secondary)">Pipeline Velocity</div>
+          <div class="stat-card-value" style="font-size:var(--text-3xl);font-weight:700;margin:var(--space-1) 0;color:#f59e0b">${avgDays}d</div>
+          <div class="stat-card-sub" style="font-size:var(--text-xs);color:var(--text-tertiary)">${recent7} added in last 7 days</div>
         </div>
       </div>
 
       <!-- Conversion Funnel Section -->
-      <div style="display:grid;grid-template-columns:2fr 1fr;gap:var(--space-6);margin-bottom:var(--space-6)">
+      <div class="grid-2-1" style="margin-bottom:var(--space-6)">
         <!-- Funnel Visualization Card -->
         <div class="glass-card-static" style="padding:var(--space-6)">
-          <div style="display:flex;justify-content:space-between;align-items:center;margin-bottom:var(--space-5)">
+          <div style="display:flex;justify-content:space-between;align-items:center;margin-bottom:var(--space-5);flex-wrap:wrap;gap:var(--space-2)">
             <h3 style="margin:0">Pipeline Conversion Funnel</h3>
             <span style="font-size:var(--text-xs);color:var(--text-tertiary)">Cumulative stage conversion</span>
           </div>
@@ -150,12 +151,11 @@ export async function renderAnalytics(container) {
               const barWidth = Math.max(12, Math.round((f.count / maxCount) * 100));
               const isFirst = i === 0;
               const dropPct = f.drop_off_pct || 0;
-              const convPct = f.conversion_from_prev || 0;
 
               return `
                 <div class="funnel-stage-row">
                   <div class="funnel-stage-meta">
-                    <div class="funnel-stage-name">${f.stage}</div>
+                    <div class="funnel-stage-name">${escapeHtml(f.stage)}</div>
                     <div class="funnel-stage-count">${f.count} applications</div>
                   </div>
 
@@ -174,7 +174,7 @@ export async function renderAnalytics(container) {
           </div>
 
           <!-- Conversion Highlights -->
-          <div style="display:grid;grid-template-columns:repeat(3, 1fr);gap:var(--space-3);margin-top:var(--space-6);padding-top:var(--space-4);border-top:1px solid var(--border-subtle);text-align:center">
+          <div class="grid-3" style="margin-top:var(--space-6);padding-top:var(--space-4);border-top:1px solid var(--border-subtle);text-align:center">
             <div>
               <div style="font-size:var(--text-xs);color:var(--text-tertiary)">Applied → Screen</div>
               <div style="font-weight:var(--weight-bold);color:#8b5cf6;font-size:var(--text-md);margin-top:2px">
@@ -213,14 +213,17 @@ export async function renderAnalytics(container) {
           <div class="glass-card-static" style="padding:var(--space-5);flex:1">
             <h4 style="margin:0 0 var(--space-3)">Current Stage Snapshot</h4>
             <div style="display:flex;flex-direction:column;gap:var(--space-2)">
-              ${Object.entries(stageCounts).map(([st, cnt]) => `
-                <div style="display:flex;justify-content:space-between;align-items:center;font-size:var(--text-xs);padding:var(--space-2) 0;border-bottom:1px solid rgba(255,255,255,0.03)">
-                  <span style="text-transform:capitalize;color:var(--text-secondary)">${st}</span>
-                  <span class="badge ${st === 'offer' ? 'badge-offer' : st === 'interview' ? 'badge-interview' : st === 'rejected' ? 'badge-rejected' : 'badge-applied'}">
-                    ${cnt}
-                  </span>
-                </div>
-              `).join('')}
+              ${Object.entries(stageCounts).map(([st, cnt]) => {
+                const badgeClass = ['applied', 'screening', 'interview', 'offer', 'rejected', 'withdrawn'].includes(st)
+                  ? `badge-${st}`
+                  : 'badge-applied';
+                return `
+                  <div style="display:flex;justify-content:space-between;align-items:center;font-size:var(--text-xs);padding:var(--space-2) 0;border-bottom:1px solid rgba(255,255,255,0.03)">
+                    <span style="text-transform:capitalize;color:var(--text-secondary)">${escapeHtml(st)}</span>
+                    <span class="badge ${badgeClass}">${cnt}</span>
+                  </div>
+                `;
+              }).join('')}
             </div>
           </div>
         </div>
@@ -235,7 +238,7 @@ export async function renderAnalytics(container) {
             <div style="display:flex;flex-direction:column;gap:var(--space-2)">
               ${metrics.top_locations.map(loc => `
                 <div style="display:flex;justify-content:space-between;align-items:center;font-size:var(--text-sm)">
-                  <span>📍 ${loc.location}</span>
+                  <span>📍 ${escapeHtml(loc.location)}</span>
                   <span style="color:var(--text-tertiary);font-size:var(--text-xs)">${loc.count} apps</span>
                 </div>
               `).join('')}
@@ -245,9 +248,9 @@ export async function renderAnalytics(container) {
           `}
         </div>
 
-        <!-- Activity Velocity -->
+        <!-- Activity Velocity & Reminders -->
         <div class="glass-card-static" style="padding:var(--space-5)">
-          <h4 style="margin:0 0 var(--space-3)">Activity & Cadence</h4>
+          <h4 style="margin:0 0 var(--space-3)">Activity, Cadence &amp; Reminders</h4>
           <div style="display:flex;flex-direction:column;gap:var(--space-3);font-size:var(--text-sm)">
             <div style="display:flex;justify-content:space-between;align-items:center">
               <span style="color:var(--text-secondary)">Last 7 Days Applications</span>
@@ -261,6 +264,12 @@ export async function renderAnalytics(container) {
               <span style="color:var(--text-secondary)">Applications with Stated Salary</span>
               <strong>${metrics.has_salary_count || 0} / ${total}</strong>
             </div>
+            <div style="display:flex;justify-content:space-between;align-items:center">
+              <span style="color:var(--text-secondary)">Pending / Overdue Follow-ups</span>
+              <strong style="color:${(metrics.overdue_followups || 0) > 0 ? 'var(--danger)' : 'var(--text-primary)'}">
+                ${(metrics.overdue_followups || 0) + (metrics.due_today_followups || 0)}
+              </strong>
+            </div>
           </div>
         </div>
       </div>
@@ -269,38 +278,38 @@ export async function renderAnalytics(container) {
       <div class="glass-card-static" style="padding:var(--space-6);margin-bottom:var(--space-8)">
         <div style="display:flex;justify-content:space-between;align-items:center;margin-bottom:var(--space-4);flex-wrap:wrap;gap:var(--space-2)">
           <div>
-            <h3 style="margin:0 0 var(--space-1)">💰 Offer Comparison & Total Compensation (TC) Calculator</h3>
+            <h3 style="margin:0 0 var(--space-1)">💰 Offer Comparison &amp; Total Compensation (TC) Calculator</h3>
             <p style="margin:0;font-size:var(--text-xs);color:var(--text-secondary)">
               Side-by-side breakdown of base salary, equity vesting, target bonus, and 4-year financial trajectory.
             </p>
           </div>
-          <button class="btn btn-secondary btn-sm" id="reset-offers-btn">Reset Defaults</button>
+          <button type="button" class="btn btn-secondary btn-sm" id="reset-offers-btn">Reset Defaults</button>
         </div>
 
-        <div style="display:grid;grid-template-columns:repeat(auto-fit, minmax(320px, 1fr));gap:var(--space-6)">
+        <div style="display:grid;grid-template-columns:repeat(auto-fit, minmax(280px, 1fr));gap:var(--space-6)">
           <!-- Offer A -->
-          <div style="background:var(--bg-input);padding:var(--space-4);border-radius:var(--radius-lg);border:1px solid var(--border-subtle)">
-            <div style="display:flex;justify-content:space-between;align-items:center;margin-bottom:var(--space-3)">
-              <input class="input" id="off-a-name" value="Offer A (e.g. Enterprise)" style="font-weight:600;font-size:var(--text-sm);padding:var(--space-1) var(--space-2);width:70%">
-              <span style="font-size:var(--text-xs);color:var(--accent-solid);font-weight:600">Company A</span>
+          <div id="offer-card-a" style="background:var(--bg-input);padding:var(--space-4);border-radius:var(--radius-lg);border:1px solid var(--border-subtle);transition:border-color var(--duration-fast), box-shadow var(--duration-fast)">
+            <div style="display:flex;justify-content:space-between;align-items:center;margin-bottom:var(--space-3);gap:var(--space-2)">
+              <input class="input" id="off-a-name" value="Offer A (e.g. Enterprise)" style="font-weight:600;font-size:var(--text-sm);padding:var(--space-1) var(--space-2);width:65%">
+              <span id="off-a-badge" style="font-size:var(--text-xs);color:var(--accent-solid);font-weight:600">Company A</span>
             </div>
 
-            <div style="display:grid;grid-template-columns:1fr 1fr;gap:var(--space-2);font-size:var(--text-xs)">
+            <div class="grid-2" style="font-size:var(--text-xs)">
               <div>
-                <label>Base Salary ($)</label>
-                <input class="input" id="off-a-base" type="number" value="145000" style="padding:var(--space-1) var(--space-2)">
+                <label for="off-a-base">Base Salary ($)</label>
+                <input class="input" id="off-a-base" type="number" min="0" value="145000" style="padding:var(--space-1) var(--space-2)">
               </div>
               <div>
-                <label>Target Bonus (%)</label>
-                <input class="input" id="off-a-bonus" type="number" value="15" style="padding:var(--space-1) var(--space-2)">
+                <label for="off-a-bonus">Target Bonus (%)</label>
+                <input class="input" id="off-a-bonus" type="number" min="0" max="500" value="15" style="padding:var(--space-1) var(--space-2)">
               </div>
               <div>
-                <label>Sign-on Bonus ($)</label>
-                <input class="input" id="off-a-signon" type="number" value="15000" style="padding:var(--space-1) var(--space-2)">
+                <label for="off-a-signon">Sign-on Bonus ($)</label>
+                <input class="input" id="off-a-signon" type="number" min="0" value="15000" style="padding:var(--space-1) var(--space-2)">
               </div>
               <div>
-                <label>4-Yr Equity Grant ($)</label>
-                <input class="input" id="off-a-equity" type="number" value="120000" style="padding:var(--space-1) var(--space-2)">
+                <label for="off-a-equity">4-Yr Equity Grant ($)</label>
+                <input class="input" id="off-a-equity" type="number" min="0" value="120000" style="padding:var(--space-1) var(--space-2)">
               </div>
             </div>
 
@@ -321,28 +330,28 @@ export async function renderAnalytics(container) {
           </div>
 
           <!-- Offer B -->
-          <div style="background:var(--bg-input);padding:var(--space-4);border-radius:var(--radius-lg);border:1px solid var(--border-subtle)">
-            <div style="display:flex;justify-content:space-between;align-items:center;margin-bottom:var(--space-3)">
-              <input class="input" id="off-b-name" value="Offer B (e.g. Growth Startup)" style="font-weight:600;font-size:var(--text-sm);padding:var(--space-1) var(--space-2);width:70%">
-              <span style="font-size:var(--text-xs);color:var(--accent-solid);font-weight:600">Company B</span>
+          <div id="offer-card-b" class="offer-card-winner" style="background:var(--bg-input);padding:var(--space-4);border-radius:var(--radius-lg);border:1px solid var(--border-subtle);transition:border-color var(--duration-fast), box-shadow var(--duration-fast)">
+            <div style="display:flex;justify-content:space-between;align-items:center;margin-bottom:var(--space-3);gap:var(--space-2)">
+              <input class="input" id="off-b-name" value="Offer B (e.g. Growth Startup)" style="font-weight:600;font-size:var(--text-sm);padding:var(--space-1) var(--space-2);width:65%">
+              <span id="off-b-badge" style="font-size:var(--text-xs);color:var(--success);font-weight:600">🏆 Higher Y1</span>
             </div>
 
-            <div style="display:grid;grid-template-columns:1fr 1fr;gap:var(--space-2);font-size:var(--text-xs)">
+            <div class="grid-2" style="font-size:var(--text-xs)">
               <div>
-                <label>Base Salary ($)</label>
-                <input class="input" id="off-b-base" type="number" value="160000" style="padding:var(--space-1) var(--space-2)">
+                <label for="off-b-base">Base Salary ($)</label>
+                <input class="input" id="off-b-base" type="number" min="0" value="160000" style="padding:var(--space-1) var(--space-2)">
               </div>
               <div>
-                <label>Target Bonus (%)</label>
-                <input class="input" id="off-b-bonus" type="number" value="10" style="padding:var(--space-1) var(--space-2)">
+                <label for="off-b-bonus">Target Bonus (%)</label>
+                <input class="input" id="off-b-bonus" type="number" min="0" max="500" value="10" style="padding:var(--space-1) var(--space-2)">
               </div>
               <div>
-                <label>Sign-on Bonus ($)</label>
-                <input class="input" id="off-b-signon" type="number" value="25000" style="padding:var(--space-1) var(--space-2)">
+                <label for="off-b-signon">Sign-on Bonus ($)</label>
+                <input class="input" id="off-b-signon" type="number" min="0" value="25000" style="padding:var(--space-1) var(--space-2)">
               </div>
               <div>
-                <label>4-Yr Equity Grant ($)</label>
-                <input class="input" id="off-b-equity" type="number" value="80000" style="padding:var(--space-1) var(--space-2)">
+                <label for="off-b-equity">4-Yr Equity Grant ($)</label>
+                <input class="input" id="off-b-equity" type="number" min="0" value="80000" style="padding:var(--space-1) var(--space-2)">
               </div>
             </div>
 
@@ -365,7 +374,7 @@ export async function renderAnalytics(container) {
 
         <!-- Delta comparison pill -->
         <div id="offer-delta-pill" style="margin-top:var(--space-4);padding:var(--space-3);background:rgba(52,211,153,0.1);border-radius:var(--radius-md);font-size:var(--text-xs);color:var(--success);text-align:center;font-weight:600">
-          💡 Offer B provides +$9,250 (+4.4%) higher Year 1 Total Comp.
+          💡 Offer B (e.g. Growth Startup) delivers +$9,250 (+4.4%) higher Year 1 Total Comp.
         </div>
       </div>
     `;
@@ -374,21 +383,26 @@ export async function renderAnalytics(container) {
   }
 
   function setupOfferCalculator(el) {
-    const inputs = ['#off-a-base', '#off-a-bonus', '#off-a-signon', '#off-a-equity',
-                    '#off-b-base', '#off-b-bonus', '#off-b-signon', '#off-b-equity'];
+    const inputs = [
+      '#off-a-name', '#off-a-base', '#off-a-bonus', '#off-a-signon', '#off-a-equity',
+      '#off-b-name', '#off-b-base', '#off-b-bonus', '#off-b-signon', '#off-b-equity',
+    ];
+
+    function numVal(sel) {
+      return Math.max(0, Number(el.querySelector(sel)?.value) || 0);
+    }
 
     function recalc() {
-      const aBase = Number(el.querySelector('#off-a-base')?.value) || 0;
-      const aBonus = Number(el.querySelector('#off-a-bonus')?.value) || 0;
-      const aSignon = Number(el.querySelector('#off-a-signon')?.value) || 0;
-      const aEquity = Number(el.querySelector('#off-a-equity')?.value) || 0;
+      const aBase = numVal('#off-a-base');
+      const aBonus = numVal('#off-a-bonus');
+      const aSignon = numVal('#off-a-signon');
+      const aEquity = numVal('#off-a-equity');
 
-      const bBase = Number(el.querySelector('#off-b-base')?.value) || 0;
-      const bBonus = Number(el.querySelector('#off-b-bonus')?.value) || 0;
-      const bSignon = Number(el.querySelector('#off-b-signon')?.value) || 0;
-      const bEquity = Number(el.querySelector('#off-b-equity')?.value) || 0;
+      const bBase = numVal('#off-b-base');
+      const bBonus = numVal('#off-b-bonus');
+      const bSignon = numVal('#off-b-signon');
+      const bEquity = numVal('#off-b-equity');
 
-      // Calculations
       const aAnnualBonus = aBase * (aBonus / 100);
       const aAnnualEquity = aEquity / 4;
       const aY1 = aBase + aAnnualBonus + aSignon + aAnnualEquity;
@@ -401,7 +415,6 @@ export async function renderAnalytics(container) {
       const bAnnualOngoing = bBase + bAnnualBonus + bAnnualEquity;
       const b4Yr = (bBase + bAnnualBonus) * 4 + bSignon + bEquity;
 
-      // Update DOM
       el.querySelector('#off-a-y1').textContent = `$${Math.round(aY1).toLocaleString()}`;
       el.querySelector('#off-a-annual').textContent = `$${Math.round(aAnnualOngoing).toLocaleString()} / yr`;
       el.querySelector('#off-a-4yr').textContent = `$${Math.round(a4Yr).toLocaleString()}`;
@@ -411,19 +424,41 @@ export async function renderAnalytics(container) {
       el.querySelector('#off-b-4yr').textContent = `$${Math.round(b4Yr).toLocaleString()}`;
 
       const deltaPill = el.querySelector('#offer-delta-pill');
+      const cardA = el.querySelector('#offer-card-a');
+      const cardB = el.querySelector('#offer-card-b');
+      const badgeA = el.querySelector('#off-a-badge');
+      const badgeB = el.querySelector('#off-b-badge');
       const diffY1 = bY1 - aY1;
-      const aName = el.querySelector('#off-a-name')?.value || 'Offer A';
-      const bName = el.querySelector('#off-b-name')?.value || 'Offer B';
+      const diff4Yr = b4Yr - a4Yr;
+      const aName = el.querySelector('#off-a-name')?.value.trim() || 'Offer A';
+      const bName = el.querySelector('#off-b-name')?.value.trim() || 'Offer B';
 
-      if (Math.abs(diffY1) < 100) {
-        deltaPill.textContent = `⚖️ Both offers are virtually identical in Year 1 total compensation.`;
-      } else if (diffY1 > 0) {
-        const pct = aY1 > 0 ? ((diffY1 / aY1) * 100).toFixed(1) : 0;
-        deltaPill.textContent = `💡 ${bName} delivers +$${Math.round(diffY1).toLocaleString()} (+${pct}%) higher Year 1 Total Comp.`;
+      cardA?.classList.toggle('offer-card-winner', diffY1 < -100);
+      cardB?.classList.toggle('offer-card-winner', diffY1 > 100);
+      if (badgeA) {
+        badgeA.textContent = diffY1 < -100 ? '🏆 Higher Y1' : 'Company A';
+        badgeA.style.color = diffY1 < -100 ? 'var(--success)' : 'var(--accent-solid)';
+      }
+      if (badgeB) {
+        badgeB.textContent = diffY1 > 100 ? '🏆 Higher Y1' : 'Company B';
+        badgeB.style.color = diffY1 > 100 ? 'var(--success)' : 'var(--accent-solid)';
+      }
+
+      if (Math.abs(diffY1) < 100 && Math.abs(diff4Yr) < 100) {
+        deltaPill.textContent = '⚖️ Both offers are virtually identical in Year 1 and 4-Year total compensation.';
+      } else if (diffY1 >= 0) {
+        const pct = aY1 > 0 ? ((diffY1 / aY1) * 100).toFixed(1) : '0.0';
+        const fourYrNote = diff4Yr >= 0
+          ? `+$${Math.round(diff4Yr).toLocaleString()} over 4 yrs`
+          : `-$${Math.round(Math.abs(diff4Yr)).toLocaleString()} over 4 yrs`;
+        deltaPill.textContent = `💡 ${bName} delivers +$${Math.round(diffY1).toLocaleString()} (+${pct}%) higher Year 1 TC (${fourYrNote}).`;
       } else {
         const absDiff = Math.abs(diffY1);
-        const pct = bY1 > 0 ? ((absDiff / bY1) * 100).toFixed(1) : 0;
-        deltaPill.textContent = `💡 ${aName} delivers +$${Math.round(absDiff).toLocaleString()} (+${pct}%) higher Year 1 Total Comp.`;
+        const pct = bY1 > 0 ? ((absDiff / bY1) * 100).toFixed(1) : '0.0';
+        const fourYrNote = diff4Yr <= 0
+          ? `+$${Math.round(Math.abs(diff4Yr)).toLocaleString()} over 4 yrs`
+          : `-$${Math.round(diff4Yr).toLocaleString()} over 4 yrs`;
+        deltaPill.textContent = `💡 ${aName} delivers +$${Math.round(absDiff).toLocaleString()} (+${pct}%) higher Year 1 TC (${fourYrNote}).`;
       }
     }
 
@@ -432,11 +467,13 @@ export async function renderAnalytics(container) {
     });
 
     el.querySelector('#reset-offers-btn')?.addEventListener('click', () => {
+      el.querySelector('#off-a-name').value = 'Offer A (e.g. Enterprise)';
       el.querySelector('#off-a-base').value = '145000';
       el.querySelector('#off-a-bonus').value = '15';
       el.querySelector('#off-a-signon').value = '15000';
       el.querySelector('#off-a-equity').value = '120000';
 
+      el.querySelector('#off-b-name').value = 'Offer B (e.g. Growth Startup)';
       el.querySelector('#off-b-base').value = '160000';
       el.querySelector('#off-b-bonus').value = '10';
       el.querySelector('#off-b-signon').value = '25000';
@@ -445,7 +482,5 @@ export async function renderAnalytics(container) {
     });
   }
 
-  // Initial load
   await loadAnalytics();
 }
-

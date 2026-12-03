@@ -1,37 +1,69 @@
 // ─── Career OS: API Client ───
 import { getToken, supabase } from './auth.js';
-import { navigate } from './router.js';
 
 // VITE_API_BASE lets prod builds point at the deployed backend without a
 // code change — set it in a .env file (Vite convention) or your host's
 // build-time env vars. Falls back to localhost for local dev.
-const API_BASE = `${import.meta.env.VITE_API_BASE || 'http://localhost:5000'}/api`;
+export const API_BASE = `${import.meta.env.VITE_API_BASE || 'http://localhost:5000'}/api`;
 
-/**
- * Authenticated fetch wrapper. Automatically attaches the Supabase JWT
- * and handles JSON parsing + error extraction.
- */
-async function apiFetch(path, options = {}) {
-  const token = await getToken();
-  if (!token) {
-    throw new Error('Please sign in to continue.');
-  }
-
+async function performFetch(path, options, token, timeoutMs) {
   const headers = {
     'Authorization': `Bearer ${token}`,
     ...options.headers,
   };
 
-  // Only set Content-Type for JSON bodies (not FormData/multipart)
   if (options.body && !(options.body instanceof FormData)) {
     headers['Content-Type'] = 'application/json';
   }
 
+  const controller = new AbortController();
+  const timerId = setTimeout(() => controller.abort(), timeoutMs);
+
+  try {
+    return await fetch(`${API_BASE}${path}`, {
+      ...options,
+      headers,
+      signal: controller.signal,
+    });
+  } finally {
+    clearTimeout(timerId);
+  }
+}
+
+/**
+ * Authenticated fetch wrapper. Automatically attaches the Supabase JWT,
+ * enforces a request timeout, retries once after refreshing on 401, and
+ * handles JSON parsing + error extraction cleanly.
+ */
+async function apiFetch(path, options = {}) {
+  const timeoutMs = options.timeoutMs || 35_000;
+  let token = await getToken();
+  if (!token) {
+    throw new Error('Please sign in to continue.');
+  }
+
   let res;
   try {
-    res = await fetch(`${API_BASE}${path}`, { ...options, headers });
-  } catch {
-    throw new Error('Network error: Unable to reach the server. The backend may be spinning up from cold start. Please wait 30 seconds and try again.');
+    res = await performFetch(path, options, token, timeoutMs);
+  } catch (err) {
+    if (err?.name === 'AbortError') {
+      throw new Error('Request timed out. The server may still be waking up — please try again.');
+    }
+    throw new Error('Network error: Unable to reach the server. The backend may be waking from cold start. Please try again in a few seconds.');
+  }
+
+  // On 401, attempt one token refresh and retry without forcing a redirect loop
+  if (res.status === 401) {
+    try {
+      const refreshed = await supabase.auth.refreshSession();
+      const newToken = refreshed?.data?.session?.access_token;
+      if (newToken && newToken !== token) {
+        token = newToken;
+        res = await performFetch(path, options, token, timeoutMs);
+      }
+    } catch {
+      // Ignore refresh error and fall through to standard error handling
+    }
   }
 
   let data = {};
@@ -46,6 +78,9 @@ async function apiFetch(path, options = {}) {
   }
 
   if (!res.ok) {
+    if (res.status === 401) {
+      throw new Error(data.error || 'Your session has expired. Please sign out and sign in again.');
+    }
     throw new Error(data.error || `Request failed (${res.status})`);
   }
 
@@ -80,12 +115,24 @@ export function getApplicationAnalytics() {
   return apiFetch('/applications/analytics');
 }
 
-// ── Matching ──
+// ── Matching & Resumes ──
+
+export function listResumes() {
+  return apiFetch('/resumes');
+}
+
+export function listJDs() {
+  return apiFetch('/jds');
+}
+
+export function listMatches() {
+  return apiFetch('/matches');
+}
 
 export function uploadResume(formData) {
   return apiFetch('/resume/upload', {
     method: 'POST',
-    body: formData,  // FormData — no Content-Type header (browser sets boundary)
+    body: formData,
   });
 }
 
@@ -113,11 +160,26 @@ export function scrapeJD(url) {
 export function optimizeResumeBullets({ resumeId = null, jdId = null, bulletText = '', missingKeywords = [] } = {}) {
   return apiFetch('/resume/optimize', {
     method: 'POST',
+    timeoutMs: 45_000,
     body: JSON.stringify({
       resume_id: resumeId,
       jd_id: jdId,
       bullet_text: bulletText,
       missing_keywords: missingKeywords,
+    }),
+  });
+}
+
+export function buildATSResume({ resumeId = null, jdId = null, resumeText = '', candidateName = '', contactLine = '' } = {}) {
+  return apiFetch('/resume/ats-export', {
+    method: 'POST',
+    timeoutMs: 45_000,
+    body: JSON.stringify({
+      resume_id: resumeId,
+      jd_id: jdId,
+      resume_text: resumeText,
+      candidate_name: candidateName,
+      contact_line: contactLine,
     }),
   });
 }
@@ -132,6 +194,7 @@ export function runMatch(resumeId, jdId) {
 export function generateCoverLetter({ resumeId = null, jdId = null, resumeText = '', jdText = '', company = '', role = '', tone = 'confident' } = {}) {
   return apiFetch('/cover-letter', {
     method: 'POST',
+    timeoutMs: 45_000,
     body: JSON.stringify({
       resume_id: resumeId,
       jd_id: jdId,
@@ -150,16 +213,27 @@ export function listInterviewSessions() {
   return apiFetch('/interview/sessions');
 }
 
-export function startInterview(jdId = null, customTopic = null) {
+export function deleteInterviewSession(sessionId) {
+  return apiFetch(`/interview/sessions/${sessionId}`, { method: 'DELETE' });
+}
+
+export function startInterview(jdId = null, customTopic = null, options = {}) {
   return apiFetch('/interview/start', {
     method: 'POST',
-    body: JSON.stringify({ jd_id: jdId, custom_topic: customTopic }),
+    timeoutMs: 45_000,
+    body: JSON.stringify({
+      jd_id: jdId,
+      custom_topic: customTopic,
+      difficulty: options.difficulty || 'mid',
+      interview_type: options.interviewType || 'mixed',
+    }),
   });
 }
 
 export function respondInterview(sessionId, answer) {
   return apiFetch('/interview/respond', {
     method: 'POST',
+    timeoutMs: 45_000,
     body: JSON.stringify({ session_id: sessionId, answer }),
   });
 }
@@ -167,6 +241,7 @@ export function respondInterview(sessionId, answer) {
 export function getInterviewFeedback(sessionId) {
   return apiFetch('/interview/feedback', {
     method: 'POST',
+    timeoutMs: 45_000,
     body: JSON.stringify({ session_id: sessionId }),
   });
 }
@@ -211,4 +286,3 @@ export function respondPeerRequest(requestId, status) {
     body: JSON.stringify({ status }),
   });
 }
-

@@ -2,6 +2,7 @@
 import { getSkillGaps } from '../api.js';
 import { navigate } from '../router.js';
 import { showToast } from '../components/toast.js';
+import { escapeHtml } from '../utils/sanitize.js';
 
 export async function renderSkillGaps(container) {
   container.innerHTML = `
@@ -10,7 +11,7 @@ export async function renderSkillGaps(container) {
         <h1>Skill Gap Analysis</h1>
         <p>Aggregate missing skills ranked across all job descriptions you have matched against</p>
       </div>
-      <button class="btn btn-primary" id="go-matcher-btn">🎯 Run New Match</button>
+      <button type="button" class="btn btn-primary" id="go-matcher-btn">🎯 Run New Match</button>
     </div>
 
     <div class="dashboard-grid" id="skill-gaps-metrics" style="margin-bottom:var(--space-8)">
@@ -47,7 +48,7 @@ function renderSkillGapsData(container, data) {
   const totalGapsCount = gaps.length;
   const topSkill = gaps.length > 0 ? gaps[0].skill : 'None';
   const topFrequency = gaps.length > 0 ? gaps[0].times_missing : 0;
-  const avgGapsPerJob = matchesConsidered > 0 
+  const avgGapsPerJob = matchesConsidered > 0
     ? (gaps.reduce((acc, g) => acc + g.times_missing, 0) / matchesConsidered).toFixed(1)
     : '0';
 
@@ -93,7 +94,7 @@ function renderSkillGapsData(container, data) {
         <p style="color:var(--text-secondary);max-width:520px;margin:var(--space-3) auto var(--space-6)">
           Analyze your resume against job postings in the <strong>Resume Matcher</strong> to automatically uncover the top industry skills missing from your profile.
         </p>
-        <button class="btn btn-primary btn-lg" id="empty-state-matcher-btn">
+        <button type="button" class="btn btn-primary btn-lg" id="empty-state-matcher-btn">
           Go to Resume Matcher
         </button>
       </div>
@@ -107,7 +108,7 @@ function renderSkillGapsData(container, data) {
   const maxCount = Math.max(...gaps.map(g => g.times_missing), 1);
 
   contentEl.innerHTML = `
-    <div style="display:grid;grid-template-columns:1fr 340px;gap:var(--space-6);align-items:start">
+    <div class="grid-main-aside">
       <!-- Main Ranked Skills List -->
       <div class="glass-card-static slide-up" style="padding:var(--space-6)">
         <div style="display:flex;justify-content:space-between;align-items:center;margin-bottom:var(--space-5);flex-wrap:wrap;gap:var(--space-3)">
@@ -128,13 +129,13 @@ function renderSkillGapsData(container, data) {
         <div class="glass-card-static slide-up" style="padding:var(--space-6);animation-delay:100ms">
           <h3 style="margin-bottom:var(--space-3)">🚀 Close Your Gaps</h3>
           <p style="color:var(--text-secondary);font-size:var(--text-sm);line-height:var(--leading-relaxed);margin-bottom:var(--space-4)">
-            Target the highest-frequency skills first. Adding genuine projects or coursework demonstrating these capabilities will immediately lift your match scores.
+            Target the highest-frequency skills first. Practice explaining these topics in a mock interview or highlight real projects demonstrating them.
           </p>
           <div style="display:flex;flex-direction:column;gap:var(--space-3)">
-            <button class="btn btn-secondary" id="interview-prep-btn" style="width:100%;justify-content:center">
-              🎤 Practice Interview with AI
+            <button type="button" class="btn btn-secondary" id="interview-prep-btn" style="width:100%;justify-content:center">
+              🎤 Practice Top Gap (${escapeHtml(topSkill)})
             </button>
-            <button class="btn btn-ghost" id="update-resume-btn" style="width:100%;justify-content:center">
+            <button type="button" class="btn btn-ghost" id="update-resume-btn" style="width:100%;justify-content:center">
               🎯 Test Updated Resume
             </button>
           </div>
@@ -150,7 +151,16 @@ function renderSkillGapsData(container, data) {
     </div>
   `;
 
-  // Search filter
+  function wirePracticeButtons() {
+    contentEl.querySelectorAll('.practice-gap-btn').forEach(btn => {
+      btn.addEventListener('click', () => {
+        navigate(`/interview?topic=${encodeURIComponent(btn.dataset.skill || '')}`);
+      });
+    });
+  }
+
+  wirePracticeButtons();
+
   const searchInput = contentEl.querySelector('#skill-search');
   searchInput?.addEventListener('input', (e) => {
     const q = e.target.value.toLowerCase().trim();
@@ -158,11 +168,12 @@ function renderSkillGapsData(container, data) {
     const listEl = contentEl.querySelector('#gaps-list');
     if (listEl) {
       listEl.innerHTML = renderGapsList(filtered, maxCount, matchesConsidered);
+      wirePracticeButtons();
     }
   });
 
   contentEl.querySelector('#interview-prep-btn')?.addEventListener('click', () => {
-    navigate('/interview');
+    navigate(`/interview?topic=${encodeURIComponent(topSkill)}`);
   });
 
   contentEl.querySelector('#update-resume-btn')?.addEventListener('click', () => {
@@ -182,34 +193,33 @@ function renderGapsList(gaps, maxCount, matchesConsidered) {
   return gaps.map((g, idx) => {
     const pct = Math.round((g.times_missing / maxCount) * 100);
     const jobPct = matchesConsidered > 0 ? Math.round((g.times_missing / matchesConsidered) * 100) : 0;
-    
-    let tagClass = 'tag-subtle';
-    let badgeColor = 'var(--text-tertiary)';
-    let badgeBg = 'rgba(255,255,255,0.05)';
-    
+
+    let badgeColor = 'var(--info)';
+    let badgeBg = 'var(--info-bg)';
+
     if (jobPct >= 50) {
       badgeColor = 'var(--danger)';
       badgeBg = 'var(--danger-bg)';
     } else if (jobPct >= 25) {
       badgeColor = 'var(--warning)';
       badgeBg = 'var(--warning-bg)';
-    } else {
-      badgeColor = 'var(--info)';
-      badgeBg = 'var(--info-bg)';
     }
 
     return `
       <div class="skill-gap-item" style="padding:var(--space-3) var(--space-4);background:rgba(255,255,255,0.02);border:1px solid var(--border-subtle);border-radius:var(--radius-md);transition:background var(--duration-fast)">
-        <div style="display:flex;justify-content:space-between;align-items:center;margin-bottom:var(--space-2)">
+        <div style="display:flex;justify-content:space-between;align-items:center;margin-bottom:var(--space-2);flex-wrap:wrap;gap:var(--space-2)">
           <div style="display:flex;align-items:center;gap:var(--space-3)">
             <span style="font-family:var(--font-mono);font-size:var(--text-xs);color:var(--text-tertiary);width:22px">#${idx + 1}</span>
             <span style="font-weight:var(--weight-semibold);font-size:var(--text-sm);color:var(--text-primary);text-transform:capitalize">${escapeHtml(g.skill)}</span>
           </div>
-          <div style="display:flex;align-items:center;gap:var(--space-3)">
+          <div style="display:flex;align-items:center;gap:var(--space-2);flex-wrap:wrap">
             <span style="font-size:var(--text-xs);color:var(--text-secondary)">${g.times_missing} ${g.times_missing === 1 ? 'match' : 'matches'}</span>
             <span style="font-size:var(--text-xs);padding:2px 8px;border-radius:var(--radius-full);color:${badgeColor};background:${badgeBg}">
               ${jobPct}% of jobs
             </span>
+            <button type="button" class="btn btn-ghost btn-sm practice-gap-btn" data-skill="${escapeHtml(g.skill)}" style="font-size:11px;padding:2px 8px;min-height:24px">
+              🎤 Practice
+            </button>
           </div>
         </div>
         <div style="height:6px;background:rgba(255,255,255,0.06);border-radius:var(--radius-full);overflow:hidden">
@@ -224,10 +234,4 @@ function skeletonCards(n) {
   return Array.from({ length: n }, () =>
     '<div class="glass-card-static dashboard-stat"><div class="skeleton skeleton-card"></div></div>'
   ).join('');
-}
-
-function escapeHtml(str) {
-  const div = document.createElement('div');
-  div.textContent = str || '';
-  return div.innerHTML;
 }

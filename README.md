@@ -71,19 +71,28 @@ Frontend variables (see `frontend/.env.example`):
 ```
 GET    /api/health
 GET    /api/applications
+GET    /api/applications/analytics
 POST   /api/applications
 PATCH  /api/applications/<id>
 DELETE /api/applications/<id>
+GET    /api/resumes
 POST   /api/resume/upload        (multipart 'file' as PDF, or JSON {raw_text})
+POST   /api/resume/optimize      (JSON {resume_id?, jd_id?, bullet_text?, missing_keywords?})
+POST   /api/resume/ats-export    (JSON {resume_id?, jd_id?, resume_text?})
+GET    /api/jds
 POST   /api/jd/submit            (JSON {raw_text})
+POST   /api/jd/scrape            (JSON {url})
+GET    /api/matches
 POST   /api/match                (JSON {resume_id, jd_id})
-POST   /api/interview/start      (JSON {jd_id?, custom_topic?})
+POST   /api/cover-letter         (JSON {resume_id?, jd_id?, company, role, tone})
+POST   /api/interview/start      (JSON {jd_id?, custom_topic?, difficulty?, interview_type?})
 POST   /api/interview/respond    (JSON {session_id, answer})
 POST   /api/interview/feedback   (JSON {session_id})
 GET    /api/interview/sessions
+DELETE /api/interview/sessions/<id>
 GET    /api/skill-gaps
 GET    /api/peers/me
-POST   /api/peers/profile        (JSON {target_role, target_company, skills, ...})
+POST   /api/peers/profile        (JSON {display_name?, target_role, target_company, skills, ...})
 GET    /api/peers                (discover peers with compatibility scoring)
 POST   /api/peers/connect        (JSON {receiver_id, message})
 GET    /api/peers/requests
@@ -124,9 +133,14 @@ All tables have Row Level Security (RLS) enabled so each user only ever accesses
 ```bash
 cd backend
 python tests/test_routes.py
+# or: python -m pytest -v
+
+cd ../frontend
+npm test
+npm run build
 ```
 
-Runs the 9-point route test suite exercising applications CRUD, auth enforcement, Groq decoupling, skill-gaps aggregation, extended application fields, interview session listing, stopword filtering, and peer matchmaking.
+Runs the backend route, validation, SSRF, and concurrency isolation tests, plus frontend sanitization/utility tests and the Vite production bundle check.
 
 ## Production Deployment
 
